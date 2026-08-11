@@ -74,7 +74,6 @@ from autosubmit.experiment.experiment_common import (
 )
 from autosubmit.git.autosubmit_git import (
     check_unpushed_changes,
-    clean_git,
     clone_repository,
     is_git_repo,
 )
@@ -333,18 +332,6 @@ class Autosubmit:
                                    help='Includes jobs summary in the plot')
             subparser.add_argument('--hide', action='store_true', default=False,
                                    help='hides plot window')
-            subparser.add_argument('-v', '--update_version', action='store_true',
-                                   default=False, help='Update experiment version')
-            # Clean
-            subparser = subparsers.add_parser(
-                'clean', description="clean specified experiment")
-            subparser.add_argument('expid', help='experiment identifier')
-            subparser.add_argument(
-                '-pr', '--project', action="store_true", help='clean project')
-            subparser.add_argument('-p', '--plot', action="store_true",
-                                   help='clean plot, only 2 last will remain')
-            subparser.add_argument('-s', '--stats', action="store_true",
-                                   help='clean stats, only last will remain')
             subparser.add_argument('-v', '--update_version', action='store_true',
                                    default=False, help='Update experiment version')
             # Recovery
@@ -915,8 +902,6 @@ class Autosubmit:
         elif args.command == 'stats':
             return Autosubmit.statistics(args.expid, args.filter_type, args.filter_period, args.output,
                                          args.section_summary, args.jobs_summary, args.hide)
-        elif args.command == 'clean':
-            return Autosubmit.clean(args.expid, args.project, args.plot, args.stats)
         elif args.command == 'recovery':
             if args.no_recover_logs:
                 warnings.warn('no_recover_logs is deprecated and will be removed in a future major release!')
@@ -2763,55 +2748,6 @@ class Autosubmit:
                 Log.info(f"There are no {filter_type} jobs in the period from {period_ini} to {period_fi}...")
         except BaseException as e:
             raise AutosubmitCritical("Stats couldn't be generated. Check trace for more details", 7061, str(e))
-        return True
-
-    @staticmethod
-    def clean(expid: str, project: bool, plot: bool, stats: bool) -> bool:
-        """Clean the experiment directory to save storage space.
-
-        It removes project directory and outdated plots or stats.
-
-        When it deletes plots or stats, it keeps the two newest files
-        (i.e. two newest statistics files, and two newest plot files).
-
-        :param expid: The experiment ID.
-        :type: str
-        :param project: Whether to clean the experiment project folder or not.
-        :type project: bool
-        :param plot: Whether to delete plot files (keeping two newest) or not.
-        :type plot: bool
-        :param stats: Whether to delete statistics files (keeping two newest) or not.
-        :type stats: bool
-        :return: ``True`` is the command ran successfully and ``False`` otherwise.
-        :rtype: bool
-        :raises: AutosubmitCritical if anything goes wrong cleaning the experiment folders.
-        """
-        from .monitor.monitor import clean_plot, clean_stats
-
-        try:
-            if project:
-                autosubmit_config = AutosubmitConfig(expid, BasicConfig, YAMLParserFactory())
-                autosubmit_config.check_conf_files(False)
-
-                project_type = autosubmit_config.get_project_type()
-                if project_type == "git":
-                    Log.info("Cleaning GIT directory...")
-                    if not clean_git(autosubmit_config):
-                        return False
-                    Log.result("Git project cleaned!\n")
-                else:
-                    Log.info("No project to clean...\n")
-            if plot:
-                Log.info("Cleaning plots...")
-                clean_plot(expid)
-                Log.result("Plots cleaned!\n")
-            if stats:
-                Log.info("Cleaning stats directory...")
-                clean_stats(expid)
-                Log.result("Plots cleaned!\n")
-        except BaseException as e:
-            raise AutosubmitCritical("Couldn't clean this experiment, check if you have the correct permissions", 7012,
-                                     str(e))
         return True
 
     @staticmethod

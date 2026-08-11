@@ -20,26 +20,54 @@
 import argparse
 import traceback
 from contextlib import suppress
-from os import _exit
-
-# noinspection PyProtectedMember
 from pathlib import Path
-from typing import Union
+from sys import exit
+from typing import cast
 
 from portalocker.exceptions import BaseLockException
 
 from autosubmit.autosubmit import Autosubmit
-from autosubmit.config.configcommon import AutosubmitConfig
+from autosubmit.helpers.version import get_version
 from autosubmit.log.log import AutosubmitCritical, AutosubmitError, Log
+from autosubmit.scripts._entry_points import execute_cmd, iter_commands
+from autosubmit.scripts._terminal import print_contents
 
 
-def delete_lock_file(base_path: str = Log.file_path, lock_file: str = 'autosubmit.lock') -> None:
-    """Delete lock file if it exists. Suppresses permission errors raised.
+def iter_entry_points(entry_point_name):
+    """Iterate over entry points."""
+    from importlib.metadata import entry_points
+
+    yield from (
+        entry_point
+        # for entry_point in entry_points()[entry_point_name]
+        for entry_point in entry_points().select(group=entry_point_name)
+    )
+
+
+COMMANDS: dict = {
+    entry_point.name: entry_point
+    for entry_point in iter_entry_points("autosubmit.command")
+}
+
+
+def get_arg_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument(
+        "--help", "-h", action="store_true", default=False, dest="help_"
+    )
+    parser.add_argument(
+        "--version", "-v", action="store_true", default=False, dest="version"
+    )
+    return parser
+
+
+def delete_lock_file(
+    base_path: str = Log.file_path, lock_file: str = "autosubmit.lock"
+) -> None:
+    """Delete the lock file if it exists. Suppresses permission errors raised.
 
     :param base_path: Base path to locate the lock file. Defaults to the experiment ``tmp`` directory.
-    :type base_path: str
     :param lock_file: The name of the lock file. Defaults to ``autosubmit.lock``.
-    :type lock_file: str
     :return: None
     """
     with suppress(PermissionError):
@@ -49,7 +77,7 @@ def delete_lock_file(base_path: str = Log.file_path, lock_file: str = 'autosubmi
 def exit_from_error(e: BaseException) -> int:
     """Called by ``Autosubmit`` when an exception is raised during a command execution.
 
-    Prints the exception in ``CRITICAL`` if is it an ``AutosubmitCritical`` or an
+    Prints the exception in ``CRITICAL`` if it is an ``AutosubmitCritical`` or an
     ``AutosubmitError`` exception, including any trace attached to the exception.
 
     Exceptions raised by ``porta-locker` library print a message informing the user
@@ -59,31 +87,33 @@ def exit_from_error(e: BaseException) -> int:
     forcefully exit the executable running.
 
     :param e: The exception being raised.
-    :type e: BaseException
-    :return: None
     """
     err_code = 1
     trace = traceback.format_exc()
     try:
         Log.critical(trace)
-    except BaseException:
+    except Exception:
         print(trace)
 
     is_portalocker_error = isinstance(e, BaseLockException)
     is_autosubmit_error = isinstance(e, (AutosubmitCritical, AutosubmitError))
 
     if isinstance(e, BaseLockException):
-        Log.warning('Another Autosubmit instance using the experiment\n. Stop other Autosubmit instances that are '
-                    'using the experiment or delete autosubmit.lock file located on the /tmp folder.')
+        Log.warning(
+            "Another Autosubmit instance using the experiment\n. Stop other Autosubmit instances that are "
+            "using the experiment or delete autosubmit.lock file located on the /tmp folder."
+        )
     else:
         delete_lock_file()
 
     if is_autosubmit_error:
-        e: AutosubmitError | AutosubmitCritical = e
-        if e.trace:
-            Log.critical(f"Trace: {str(e.trace)}")
-        Log.critical(f"{e.message} [eCode={e.code}]")
-        err_code = e.code
+        as_error: AutosubmitError | AutosubmitCritical = cast(
+            AutosubmitError | AutosubmitCritical, e
+        )
+        if as_error.trace:
+            Log.critical(f"Trace: {str(as_error.trace)}")
+        Log.critical(f"{as_error.message} [eCode={as_error.code}]")
+        err_code = as_error.code
 
     if not is_portalocker_error and not is_autosubmit_error:
         msg = "Unexpected error: {0}.\n Please report it to Autosubmit Developers through Git: https://github.com/BSC-ES/autosubmit/issues"
@@ -91,36 +121,76 @@ def exit_from_error(e: BaseException) -> int:
         Log.critical(msg.format(*args))
         err_code = 7000
 
-    Log.info("More info at https://autosubmit.readthedocs.io/en/master/troubleshooting/error-codes.html")
+    Log.info(
+        "More info at https://autosubmit.readthedocs.io/en/master/troubleshooting/error-codes.html"
+    )
     return err_code
 
 
+def cli_version() -> None:
+    """Print the version of Autosubmit."""
+    Log.info(Autosubmit.autosubmit_version)
+
+
+HEADER = f"""   ##    ####
+  #  #  #        Autosubmit Experiment and Workflow Manager {get_version()}
+ ######  ####    Copyright (C) 2011-2026 Barcelona Supercomputing Center
+ #    #      #   (BSC) & Contributors
+ #    # #####"""
+
+
+def cli_help() -> None:
+    """Print the ``autosubmit`` command help.
+
+    Prints the list of Autosubmit sub-commands, found via the Python
+    entry-point "autosubmit.command". See ``pyproject.toml``.
+    """
+    print()
+    print(HEADER)
+    print()
+    print("Autosubmit is open-source software (GPL-3.0) maintained by the BSC-ES.")
+    print()
+    print("Available sub-commands:")
+    print()
+
+    commands = [(cmd, desc) for cmd, desc, _ in iter_commands(COMMANDS)]
+    print_contents(commands, indent=0, char=".")
+    print()
+
+
+def _autosubmit(opts: argparse.Namespace, cmd_args: list[str]) -> int:
+    """Run the autosubmit command.
+
+    Return the exit code of the command.
+
+    :param opts: Argparse namespace with the options parsed from the command line.
+    :param cmd_args: List of arguments passed to the command.
+    """
+    if not cmd_args:
+        if opts.version:
+            cli_version()
+            return 0
+        else:
+            cli_help()
+            return 0
+
+    command: str = cmd_args.pop(0)
+    entry_point = COMMANDS[command]
+    return execute_cmd(entry_point, *cmd_args)
+
+
 # noinspection PyProtectedMember
-def main():
-    args: argparse.Namespace | None = None
-    try:
-        return_value, args = Autosubmit.parse_args()
-        if args:
-            return_value = Autosubmit.run_command(args)
-        delete_lock_file()
-    except BaseException as e:
-        delete_lock_file()
-        command = "<no command provided>"
-        expid = "<no expid provided>"
-        version = "<no version found>"
-        if args:
-            if 'command' in args and args.command:
-                command = f"<{args.command}>"
-            if 'expid' in args and args.expid:
-                expid = f"<{args.expid}>"
-                with suppress(BaseException):
-                    as_conf = AutosubmitConfig(args.expid)
-                    as_conf.load_starter_conf()
-                    version = f"{as_conf.experiment_data.get('CONFIG', {}).get('AUTOSUBMIT_VERSION', 'unknown')}"
-        Log.error(f"Arguments provided: {str(args)}")
-        Log.error(f"This is the experiment: {expid} which had an issue with the command: {command} and it is currently using the Autosubmit Version: {version}.")
-        return_value = exit_from_error(e)
-    # TODO: we need to define whether the function called here will return an int or bool
-    if type(return_value) is bool:
-        return_value = 0 if return_value else 1
-    return return_value
+def main() -> None:
+    """Main entry-point of the Autosubmit workflow manager.
+
+    This function is called via a Python console script. This is the implementation of
+    the ``autosubmit`` command. It will parse, validate, and interpret the provided
+    arguments. Based on these arguments, it may fail with a useful message to users
+    or call an Autosubmit sub-command.
+
+    Exits via ``sys.exit`` with the exit code of the sub-command or another appropriate
+    error code.
+    """
+    opts, cmd_args = get_arg_parser().parse_known_args()
+    ret = _autosubmit(opts, cmd_args)
+    exit(ret)

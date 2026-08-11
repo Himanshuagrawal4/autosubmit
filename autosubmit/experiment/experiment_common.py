@@ -34,6 +34,7 @@ __all__ = [
     'base36decode',
     'base36encode',
     'check_ownership',
+    'clean',
     'copy_experiment',
     'create_required_folders',
     'delete_experiment',
@@ -46,8 +47,7 @@ Log.get_logger("Autosubmit")
 
 
 def new_experiment(description, version, test=False, operational=False, evaluation=False) -> str:
-    """
-    Stores a new experiment on the database and generates its identifier
+    """Stores a new experiment on the database and generates its identifier
 
     :param description: description of the experiment
     :param version: version of the experiment
@@ -97,8 +97,9 @@ def new_experiment(description, version, test=False, operational=False, evaluati
 
 
 def delete_experiment(expids: str, force: bool) -> bool:
-    """Deletes an experiment from the database,
-    the experiment's folder database entry, and all the related metadata files.
+    """Delete an experiment from the database.
+
+    Deletes the experiment's folder database entry and all the related metadata files.
 
     :param expids: List of experiment IDs to delete.
     :param force: Ask for confirmation if ``False``.
@@ -159,6 +160,7 @@ def _delete_experiment(expid: str, force: bool) -> None:
 
 def _delete_expid(expid_delete: str, force: bool = False) -> None:
     """Removes an experiment from the path and database.
+
     If the current user is eadmin and the -f flag has been sent, it deletes regardless of experiment owner.
 
     :param expid_delete: Identifier of the experiment to delete.
@@ -226,7 +228,9 @@ def _delete_expid(expid_delete: str, force: bool = False) -> None:
 
 def _perform_deletion(experiment_path: Path, structure_db_path: Path, job_data_db_path: Path,
                       expid_delete: str) -> str:
-    """Perform the deletion of an experiment, including its directory, structure database, and job data database.
+    """Perform the deletion of an experiment.
+
+    Deletion includes its directory, structure database, and job data database.
 
     :param experiment_path: Path to the experiment directory.
     :param structure_db_path: Path to the structure database file.
@@ -269,8 +273,7 @@ def _perform_deletion(experiment_path: Path, structure_db_path: Path, job_data_d
 
 
 def copy_experiment(experiment_id, description, version, test=False, operational=False, evaluation=False) -> str:
-    """
-    Creates a new experiment by copying an existing experiment
+    """Creates a new experiment by copying an existing experiment
 
     :param version: experiment's associated autosubmit version
     :param experiment_id: identifier of experiment to copy
@@ -290,8 +293,7 @@ def copy_experiment(experiment_id, description, version, test=False, operational
 
 
 def next_experiment_id(current_id: str) -> str:
-    """
-    Get next experiment identifier
+    """Get next experiment identifier.
 
     :param current_id: previous experiment identifier
     :return: new experiment identifier
@@ -304,8 +306,7 @@ def next_experiment_id(current_id: str) -> str:
 
 
 def is_valid_experiment_id(name: str) -> bool:
-    """
-    Checks if it is a valid experiment identifier
+    """Checks if it is a valid experiment identifier.
 
     :param name: experiment identifier to check
     :return: ``True`` if it is valid, terminates the program otherwise
@@ -317,8 +318,7 @@ def is_valid_experiment_id(name: str) -> bool:
 
 
 def base36encode(number: int, alphabet: str=string.digits + string.ascii_lowercase) -> str:
-    """
-    Convert a positive integer to a base36 string.
+    """Convert a positive integer to a base36 string.
 
     :param number:Number to convert
     :param alphabet: Set of characters to use
@@ -346,14 +346,11 @@ def base36encode(number: int, alphabet: str=string.digits + string.ascii_lowerca
     return sign + base36.rjust(4, '0')
 
 
-def base36decode(number):
-    """
-    Converts a base36 string to a positive integer
+def base36decode(number: str) -> int:
+    """Convert a base36 string to a positive integer.
 
     :param number: base36 string to convert
-    :type number: str
     :return: number's integer value
-    :rtype: int
     """
     return int(number, 36)
 
@@ -405,3 +402,45 @@ def check_ownership(expid: str, raise_error=False) -> tuple[bool, bool, str | No
     elif raise_error:
         raise AutosubmitCritical(f"You do not own the experiment {expid}.", 7012)
     return owner, eadmin, current_owner
+
+
+def clean(expid: str, project: bool, plot: bool, stats: bool) -> bool:
+    """Clean the experiment directory to save storage space.
+
+    :param expid: The experiment ID.
+    :param project: Whether to clean the experiment project folder or not.
+    :param plot: Whether to delete plot files (keeping two newest) or not.
+    :param stats: Whether to delete statistics files (keeping two newest) or not.
+    :return: ``True`` is the command ran successfully and ``False`` otherwise.
+    :raises: AutosubmitCritical if anything goes wrong cleaning the experiment folders.
+    """
+    from autosubmit.config.configcommon import AutosubmitConfig
+    from autosubmit.config.yamlparser import YAMLParserFactory
+    from autosubmit.git.autosubmit_git import clean_git
+    from autosubmit.monitor.monitor import clean_plot, clean_stats
+
+    try:
+        if project:
+            autosubmit_config = AutosubmitConfig(expid, BasicConfig, YAMLParserFactory())
+            autosubmit_config.check_conf_files(False)
+
+            project_type = autosubmit_config.get_project_type()
+            if project_type == "git":
+                Log.info("Cleaning GIT directory...")
+                if not clean_git(autosubmit_config):
+                    return False
+                Log.result("Git project cleaned!\n")
+            else:
+                Log.info("No project to clean...\n")
+        if plot:
+            Log.info("Cleaning plots...")
+            clean_plot(expid)
+            Log.result("Plots cleaned!\n")
+        if stats:
+            Log.info("Cleaning stats directory...")
+            clean_stats(expid)
+            Log.result("Plots cleaned!\n")
+    except Exception as e:
+        raise AutosubmitCritical("Couldn't clean this experiment, check if you have the correct permissions", 7012,
+                                 str(e))
+    return True
