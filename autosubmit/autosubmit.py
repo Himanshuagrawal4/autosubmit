@@ -164,7 +164,6 @@ class Autosubmit:
     if not os.path.exists(os.path.join(script_dir, 'VERSION')):
         script_dir = os.path.join(script_dir, os.path.pardir)
 
-    changes_path = os.path.join(script_dir, 'CHANGELOG.md')
     autosubmit_version = get_version()
 
     @staticmethod
@@ -790,9 +789,6 @@ class Autosubmit:
             # Readme
             subparsers.add_parser('readme', description='show readme')
 
-            # Changelog
-            subparsers.add_parser('changelog', description='show changelog')
-
             # Cat-log
             subparser = subparsers.add_parser(
                 'cat-log', description='View workflow and job logs.')
@@ -950,18 +946,6 @@ class Autosubmit:
                                       rocrate=args.rocrate)
         elif args.command == 'unarchive':
             return Autosubmit.unarchive(args.expid, uncompressed=args.uncompressed, rocrate=args.rocrate)
-        elif args.command == 'readme':
-            if os.path.isfile(Autosubmit.readme_path):
-                with open(Autosubmit.readme_path) as f:
-                    Log.info(f.read())
-                    return True
-            return False
-        elif args.command == 'changelog':
-            if os.path.isfile(Autosubmit.changes_path):
-                with open(Autosubmit.changes_path) as f:
-                    Log.info(f.read())
-                    return True
-            return False
 
         elif args.command == 'sqlitefix':  # TODO job_list_to_db, rename the name
             return Autosubmit.sqlite_fix(args.expid, args.force)
@@ -1032,8 +1016,7 @@ class Autosubmit:
                                 , 7007)
 
         expid_less = ["expid", "describe", "testcase", "install", "-v",
-                      "readme", "changelog", "configure", "unarchive",
-                      "cat-log"]
+                      "configure", "unarchive", "cat-log"]
         if args.command == "stop":
             if args.all or args.force_all:
                 expid_less.append("stop")

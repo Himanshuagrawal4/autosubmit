@@ -158,6 +158,7 @@ ignore_missing_imports = true
 follow_untyped_imports = true
 
 [project.entry-points."autosubmit.command"]
+changelog = "autosubmit.scripts.changelog:main"
 clean = "autosubmit.scripts.clean:main"
 create = "autosubmit.scripts.create:main"
 readme = "autosubmit.scripts.readme:main"
