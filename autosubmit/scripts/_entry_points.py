@@ -38,11 +38,14 @@ def _handle_missing_dependency(entry_point, err: ModuleNotFoundError) -> str:
     return msg
 
 
-def iter_commands(commands: dict) -> Generator[tuple[str, str | None, str | None]]:
+def iter_commands(
+    commands: dict[str, Any],
+) -> Generator[tuple[str, str | None, str | None]]:
     """Yield all sub-commands that are available.
 
     Skips sub-commands that require missing optional dependencies.
 
+    :param commands: The entry-points dictionary.
     :return: Iterator of tuples containing the command name, description, and usage.
     """
     for cmd, entry_point in sorted(commands.items()):
@@ -68,12 +71,8 @@ def parse_docstring(docstring: str) -> tuple[str | None, str | None]:
     :return: A tuple containing the usage and description lines.
     """
     lines = [line for line in docstring.splitlines() if line]
-    usage: str | None = None
-    desc: str | None = None
-    if len(lines) > 0:
-        usage = lines[0]
-    if len(lines) > 1:
-        desc = lines[1]
+    usage: str | None = lines[0] if lines else None
+    desc: str | None = lines[1] if len(lines) > 1 else None
     return usage, desc
 
 
@@ -82,6 +81,7 @@ def execute_cmd(entry_point: Any, *args: str) -> int:
 
     :param entry_point: The Python entry-point function to execute.
     :param args: The arguments to pass to the command.
+    :return: The exit code of the command. Zero indicates success.
     """
     try:
         entry_point.load()(*args)

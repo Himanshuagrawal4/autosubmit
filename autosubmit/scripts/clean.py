@@ -15,15 +15,9 @@
 # You should have received a copy of the GNU General Public License
 # along with Autosubmit.  If not, see <http://www.gnu.org/licenses/>.
 
-from argparse import ArgumentParser
-from sys import exit
+"""clean
 
-from autosubmit.experiment.experiment_common import clean
-from autosubmit.scripts._args import AutosubmitOptions, cli_function
-
-"""autosubmit clean [OPTIONS] ARGS
-
-Cleans an autosubmit experiment, reducing disk space usage.
+Clean an autosubmit experiment, reducing disk space usage.
 
 It removes the project directory and outdated plots or stats.
 
@@ -31,9 +25,23 @@ When it deletes plots or stats, it keeps the two newest files
 (i.e. two newest statistics files, and two newest plot files).
 
 Examples:
-    # blabla
-    $ autosubmit clean a000
+
+    # Clean the Autosubmit project folder of an experiment
+    $ autosubmit clean --project a000
+
+    # Clean the plot and stat files of an experiment
+    $ autosubmit clean --plot --stats a000
 """
+
+from argparse import ArgumentParser
+from sys import exit
+
+from autosubmit.experiment.experiment_common import clean
+from autosubmit.scripts._args import (
+    AutosubmitOptions,
+    cli_function,
+    create_argparse_parser,
+)
 
 
 class CleanOptions(AutosubmitOptions):
@@ -45,8 +53,9 @@ class CleanOptions(AutosubmitOptions):
     stats: bool
 
 
-def parse_args() -> ArgumentParser:
-    parser = ArgumentParser("clean", description="clean specified experiment")
+def args_parser() -> ArgumentParser:
+    parser = create_argparse_parser(__doc__)
+
     parser.add_argument("-pr", "--project", action="store_true", help="clean project")
     parser.add_argument(
         "-p", "--plot", action="store_true", help="clean plot, only 2 last will remain"
@@ -57,7 +66,7 @@ def parse_args() -> ArgumentParser:
     return parser
 
 
-@cli_function(options_type=CleanOptions, args_parser=parse_args)
+@cli_function(args_parser=args_parser, options_type=CleanOptions)
 def main(opts: CleanOptions):
     try:
         clean(opts.expid, opts.project, opts.plot, opts.stats)

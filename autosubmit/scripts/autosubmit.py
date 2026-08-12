@@ -21,7 +21,7 @@ import argparse
 import traceback
 from contextlib import suppress
 from pathlib import Path
-from sys import exit
+from sys import argv, exit
 from typing import cast
 
 from portalocker.exceptions import BaseLockException
@@ -48,9 +48,25 @@ COMMANDS: dict = {
     entry_point.name: entry_point
     for entry_point in iter_entry_points("autosubmit.command")
 }
+"""Dictionary with the Autosubmit sub-command entry-points."""
+
+HEADER = f"""   ##    ####
+  #  #  #        Autosubmit Experiment and Workflow Manager {get_version()}
+ ######  ####    Copyright (C) 2011-2026 Barcelona Supercomputing Center
+ #    #      #   (BSC) & Contributors
+ #    # #####"""
+"""Command-line terminal header."""
 
 
 def get_arg_parser() -> argparse.ArgumentParser:
+    """Create the top-level argument parser.
+
+    This parser intentionally only handles arguments belonging to
+    ``autosubmit`` itself. Arguments belonging to a sub-command are
+    forwarded untouched to that command.
+
+    :return: The argument parser.
+    """
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument(
         "--help", "-h", action="store_true", default=False, dest="help_"
@@ -132,13 +148,6 @@ def cli_version() -> None:
     Log.info(Autosubmit.autosubmit_version)
 
 
-HEADER = f"""   ##    ####
-  #  #  #        Autosubmit Experiment and Workflow Manager {get_version()}
- ######  ####    Copyright (C) 2011-2026 Barcelona Supercomputing Center
- #    #      #   (BSC) & Contributors
- #    # #####"""
-
-
 def cli_help() -> None:
     """Print the ``autosubmit`` command help.
 
@@ -158,25 +167,52 @@ def cli_help() -> None:
     print()
 
 
-def _autosubmit(opts: argparse.Namespace, cmd_args: list[str]) -> int:
+def _split_command(
+    argv: list[str],
+) -> tuple[str | None, list[str], list[str]]:
+    """Split top-level arguments from the sub-command arguments.
+
+    :param argv: The command-line arguments.
+    :return: A tuple containing the sub-command name, top-level arguments, and sub-command arguments.
+    """
+    for index, arg in enumerate(argv):
+        if arg in COMMANDS:
+            return (
+                arg,
+                argv[:index],
+                argv[index + 1 :],
+            )
+
+    return None, argv, []
+
+
+def _autosubmit(argv: list[str]) -> int:
     """Run the autosubmit command.
 
     Return the exit code of the command.
 
-    :param opts: Argparse namespace with the options parsed from the command line.
-    :param cmd_args: List of arguments passed to the command.
+    :param argv: The command-line arguments.
     """
-    if not cmd_args:
-        if opts.version:
-            cli_version()
-            return 0
-        else:
-            cli_help()
-            return 0
+    command, top_level_args, command_args = _split_command(argv)
 
-    command: str = cmd_args.pop(0)
+    # Parse ONLY top-level options, for ``autosubmit``.
+    opts = get_arg_parser().parse_args(top_level_args)
+
+    if opts.version:
+        cli_version()
+        return 0
+
+    if opts.help_:
+        cli_help()
+        return 0
+
+    if command is None:
+        cli_help()
+        return 0
+
     entry_point = COMMANDS[command]
-    return execute_cmd(entry_point, *cmd_args)
+    # We are passing the rest of the command-line arguments to the sub-command! Good luck!
+    return execute_cmd(entry_point, *command_args)
 
 
 # noinspection PyProtectedMember
@@ -191,6 +227,5 @@ def main() -> None:
     Exits via ``sys.exit`` with the exit code of the sub-command or another appropriate
     error code.
     """
-    opts, cmd_args = get_arg_parser().parse_known_args()
-    ret = _autosubmit(opts, cmd_args)
+    ret = _autosubmit(argv[1:])
     exit(ret)

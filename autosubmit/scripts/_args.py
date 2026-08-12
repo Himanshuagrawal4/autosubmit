@@ -15,13 +15,13 @@
 # You should have received a copy of the GNU General Public License
 # along with Autosubmit.  If not, see <http://www.gnu.org/licenses/>.
 
-from argparse import ArgumentParser, Namespace
+from argparse import ArgumentParser, Namespace, RawDescriptionHelpFormatter
 from collections.abc import Callable
 from enum import Enum
 from functools import wraps
 from typing import get_type_hints
 
-__all__ = ["AutosubmitOptions", "cli_function"]
+__all__ = ["AutosubmitOptions", "ExpidMode", "cli_function", "create_argparse_parser"]
 
 """Argument parsing utilities."""
 
@@ -85,21 +85,16 @@ def _add_common_arguments(
     *,
     expid_mode: ExpidMode,
 ) -> None:
-    """Add common Autosubmit CLI arguments to the parser."""
+    """Add common Autosubmit CLI arguments to the parser.
+
+    :param parser: The argparse parser to add arguments to.
+    :param expid_mode: The expid mode.
+    """
     if expid_mode is ExpidMode.REQUIRED:
-        parser.add_argument(
-            "expid",
-            type=str,
-            help="Experiment identifier",
-        )
+        parser.add_argument("expid", type=str, help="Experiment identifier")
     elif expid_mode is ExpidMode.OPTIONAL:
         # TODO: is optional required at all?
-        parser.add_argument(
-            "expid",
-            type=str,
-            required=False,
-            help="Experiment identifier",
-        )
+        parser.add_argument("expid", type=str, nargs="?", help="Experiment identifier")
 
     parser.add_argument(
         "-v",
@@ -112,25 +107,63 @@ def _add_common_arguments(
     # TODO: add --debug here or --verbose later...
 
 
+def create_argparse_parser(docs: str | None) -> ArgumentParser:
+    """Create an ArgumentParser from the docstring.
+
+    Reads the first line as the title (do not add a blank space as the first line).
+
+    Everything else is treated as the body.
+
+    "Examples:" is used to split the body into description and examples. Everything
+    before that marker is treated as the description, everything after that marker
+    as the examples.
+
+    The description and examples are passed to ``argparse`` as ``description`` and
+    ``epilog`` arguments.
+
+    :param docs: The docstring of the function.
+    :raises ValueError: If the docstring is missing.
+    """
+    if not docs:
+        raise ValueError("Missing docstring")
+    lines = docs.splitlines()
+    title = lines[0].strip()
+    body = "\n".join(lines[1:]).strip()
+    marker = "Examples:"
+    description, examples = body.split(marker, 1)
+    epilog = f"\n{marker}\n{examples}"
+
+    return ArgumentParser(
+        prog=title,
+        description=description,
+        epilog=epilog,
+        formatter_class=RawDescriptionHelpFormatter,
+    )
+
+
 def cli_function(
     *,
-    options_type: type[AutosubmitOptions],
     args_parser: Callable[[], ArgumentParser],
+    options_type: type[AutosubmitOptions],
     validator: Callable | None = None,
 ) -> Callable:
     """Decorator for Autosubmit CLI functions.
 
     :param options_type: The type of the options for the sub-command.
-    :param args_parser: A list of arguments for the sub-command.
+    :param args_parser: The argparse parser for the sub-command.
     :param validator: A validation function for the sub-command.
+    :raises ValueError: If ``options_type`` or ``args_parser`` are not provided.
     """
-    if not options_type:
+    if options_type is None:
         raise ValueError("options_type must be provided")
-    if not args_parser:
+    if args_parser is None:
         raise ValueError("args_parser must be provided")
 
     def decorator(func):
-        """Apply the decorator."""
+        """Apply the decorator.
+
+        :param func: The function to decorate.
+        """
 
         @wraps(func)
         def _cli_function(*args, **kwargs):
@@ -148,6 +181,7 @@ def cli_function(
             The ``args_parser`` is used to call the function.
             """
             parser = args_parser()
+
             expid_mode = get_expid_mode(options_type)
 
             _add_common_arguments(
@@ -155,12 +189,12 @@ def cli_function(
                 expid_mode=expid_mode,
             )
 
-            opts = parser.parse_args(namespace=options_type())
+            opts = parser.parse_args(args, namespace=options_type())
 
             if validator is not None:
                 validator(opts)
 
-            return func(opts, *args, **kwargs)
+            return func(opts, **kwargs)
 
         return _cli_function
 

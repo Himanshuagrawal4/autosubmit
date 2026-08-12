@@ -419,6 +419,8 @@ def clean(expid: str, project: bool, plot: bool, stats: bool) -> bool:
     from autosubmit.git.autosubmit_git import clean_git
     from autosubmit.monitor.monitor import clean_plot, clean_stats
 
+    Log.info(f"Cleaning experiment {expid}...")
+
     try:
         if project:
             autosubmit_config = AutosubmitConfig(expid, BasicConfig, YAMLParserFactory())
@@ -443,4 +445,6 @@ def clean(expid: str, project: bool, plot: bool, stats: bool) -> bool:
     except Exception as e:
         raise AutosubmitCritical("Couldn't clean this experiment, check if you have the correct permissions", 7012,
                                  str(e))
+
+    Log.result("Experiment cleaned successfully!")
     return True
