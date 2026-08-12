@@ -86,6 +86,8 @@ def validator(opts: CleanOptions) -> None:
         Log.error(f"Experiment {expid} does not exist")
         exit(1)
 
+    # TODO: add check_ownership, move this validator to somewhere like .validators?
+
 
 @cli_function(args_parser=args_parser, options_type=CleanOptions, validator=validator)
 def main(opts: CleanOptions) -> int | bool | None:

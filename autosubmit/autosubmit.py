@@ -697,24 +697,6 @@ class Autosubmit:
                                    help='sets the git path to as_conf')
             subparser.add_argument('-local', '--use_local_minimal', required=False, action="store_true",
                                    help='uses local minimal file instead of git')
-
-            # Database Fix
-            subparser = subparsers.add_parser(
-                'dbfix', description='tries to fix a corrupted jobs database')
-            subparser.add_argument('expid', help='experiment identifier')
-
-            # sqlite Fix
-            # TODO job_list_to_db change fix command ( or remove )
-            subparser = subparsers.add_parser(
-                'sqlitefix', description='restore the backup of your sqlite')
-            subparser.add_argument('expid', help='experiment identifier')
-            subparser.add_argument(
-                "-f",
-                "--force",
-                action="store_true",
-                help="force restore without confirmation",
-            )
-
             # Update Description
             subparser = subparsers.add_parser(
                 'updatedescrip', description="Updates the experiment's description.")
@@ -946,9 +928,6 @@ class Autosubmit:
                                       rocrate=args.rocrate)
         elif args.command == 'unarchive':
             return Autosubmit.unarchive(args.expid, uncompressed=args.uncompressed, rocrate=args.rocrate)
-
-        elif args.command == 'sqlitefix':  # TODO job_list_to_db, rename the name
-            return Autosubmit.sqlite_fix(args.expid, args.force)
 
         elif args.command == 'updatedescrip':
             return Autosubmit.update_description(args.expid, args.description)
@@ -1221,7 +1200,7 @@ class Autosubmit:
 
     @staticmethod
     def _check_ownership_and_set_last_command(as_conf, expid, command):
-        if command not in ["monitor", "describe", "delete", "report", "stats", "dbfix"]:
+        if command not in ["monitor", "describe", "delete", "report", "stats"]:
             owner, eadmin, current_owner = check_ownership(expid, raise_error=True)
         else:
             owner, eadmin, current_owner = check_ownership(expid, raise_error=False)
