@@ -38,9 +38,10 @@ __all__ = [
     "copy_experiment",
     "create_required_folders",
     "delete_experiment",
+    "experiment_exists",
     "is_valid_experiment_id",
     "new_experiment",
-    "next_experiment_id",
+    "next_experiment_id"
 ]
 
 Log.get_logger("Autosubmit")

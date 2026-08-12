@@ -160,6 +160,7 @@ follow_untyped_imports = true
 [project.entry-points."autosubmit.command"]
 clean = "autosubmit.scripts.clean:main"
 create = "autosubmit.scripts.create:main"
+readme = "autosubmit.scripts.readme:main"
 run = "autosubmit.scripts.run:main"
 
 [tool.ruff.lint]
