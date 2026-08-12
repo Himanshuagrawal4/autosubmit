@@ -15,15 +15,22 @@
 # You should have received a copy of the GNU General Public License
 # along with Autosubmit.  If not, see <http://www.gnu.org/licenses/>.
 
+"""Argument parsing utilities."""
+
+import traceback
 from argparse import ArgumentParser, Namespace, RawDescriptionHelpFormatter
 from collections.abc import Callable
+from contextlib import suppress
 from enum import Enum
 from functools import wraps
-from typing import get_type_hints
+from pathlib import Path
+from typing import Any, cast, get_type_hints
+
+from portalocker.exceptions import BaseLockException
+
+from autosubmit.log.log import AutosubmitCritical, AutosubmitError, Log
 
 __all__ = ["AutosubmitOptions", "ExpidMode", "cli_function", "create_argparse_parser"]
-
-"""Argument parsing utilities."""
 
 
 class AutosubmitOptions(Namespace):
@@ -107,37 +114,135 @@ def _add_common_arguments(
     # TODO: add --debug here or --verbose later...
 
 
-def create_argparse_parser(docs: str | None) -> ArgumentParser:
+def create_argparse_parser(docs: str | None, *, add_help=True) -> ArgumentParser:
     """Create an ArgumentParser from the docstring.
 
     Reads the first line as the title (do not add a blank space as the first line).
 
     Everything else is treated as the body.
 
-    "Examples:" is used to split the body into description and examples. Everything
-    before that marker is treated as the description, everything after that marker
-    as the examples.
-
-    The description and examples are passed to ``argparse`` as ``description`` and
-    ``epilog`` arguments.
+    The body before ``Examples:`` is used as the description.
+    The examples are used as the epilog.
 
     :param docs: The docstring of the function.
+    :param add_help: Whether to add the help argument.
     :raises ValueError: If the docstring is missing.
     """
     if not docs:
         raise ValueError("Missing docstring")
+
     lines = docs.splitlines()
     title = lines[0].strip()
     body = "\n".join(lines[1:]).strip()
+
     marker = "Examples:"
-    description, examples = body.split(marker, 1)
-    epilog = f"\n{marker}\n{examples}"
+    if marker in body:
+        description, examples = body.split(marker, 1)
+        epilog = f"\n{marker}\n{examples}"
+    else:
+        description = body
+        epilog = None
 
     return ArgumentParser(
         prog=title,
         description=description,
         epilog=epilog,
         formatter_class=RawDescriptionHelpFormatter,
+        add_help=add_help,
+    )
+
+
+def _delete_lock_file(
+    base_path: str = Log.file_path, lock_file: str = "autosubmit.lock"
+) -> None:
+    """Delete the lock file if it exists. Suppresses permission errors raised.
+
+    :param base_path: Base path to locate the lock file. Defaults to the experiment ``tmp`` directory.
+    :param lock_file: The name of the lock file. Defaults to ``autosubmit.lock``.
+    :return: None
+    """
+    with suppress(PermissionError):
+        Path(base_path, lock_file).unlink(missing_ok=True)
+
+
+def _exit_from_error(e: BaseException) -> int:
+    """Called by ``Autosubmit`` when an exception is raised during a command execution.
+
+    Prints the exception in ``CRITICAL`` if it is an ``AutosubmitCritical`` or an
+    ``AutosubmitError`` exception, including any trace attached to the exception.
+
+    Exceptions raised by ``porta-locker` library print a message informing the user
+    about the locked experiment. Other exceptions raised cause the lock to be deleted.
+
+    :param e: The exception being raised.
+    """
+    err_code = 1
+    trace = traceback.format_exc()
+    try:
+        Log.critical(trace)
+    except Exception:
+        print(trace)
+
+    is_portalocker_error = isinstance(e, BaseLockException)
+    is_autosubmit_error = isinstance(e, (AutosubmitCritical, AutosubmitError))
+
+    if isinstance(e, BaseLockException):
+        Log.warning(
+            "Another Autosubmit instance using the experiment\n. Stop other Autosubmit instances that are "
+            "using the experiment or delete autosubmit.lock file located on the /tmp folder."
+        )
+    else:
+        _delete_lock_file()
+
+    if is_autosubmit_error:
+        as_error: AutosubmitError | AutosubmitCritical = cast(
+            AutosubmitError | AutosubmitCritical, e
+        )
+        if as_error.trace:
+            Log.critical(f"Trace: {str(as_error.trace)}")
+        Log.critical(f"{as_error.message} [eCode={as_error.code}]")
+        err_code = as_error.code
+
+    if not is_portalocker_error and not is_autosubmit_error:
+        msg = "Unexpected error: {0}.\n Please report it to Autosubmit Developers through Git: https://github.com/BSC-ES/autosubmit/issues"
+        args = [str(e)]
+        Log.critical(msg.format(*args))
+        err_code = 7000
+
+    Log.info(
+        "More info at https://autosubmit.readthedocs.io/en/master/troubleshooting/error-codes.html"
+    )
+    return err_code
+
+
+def _normalise_return_value(return_value: Any) -> int:
+    """Convert a sub-command return value to a process exit code.
+
+    ``None`` and ``True`` indicate success.
+
+    ``False`` indicates failure.
+
+    An integer is used directly as the process exit code.
+
+    :param return_value: The value that was returned by the sub-command.
+    :return: A process exit code.
+    """
+    if return_value is None:
+        return 0
+
+    # Check bool before int because bool is a subclass of int.
+    if type(return_value) is bool:
+        if return_value:
+            return 0
+
+        # TODO: Make sure we have it elsewhere?! Log.error("The command failed")
+        return 1
+
+    if type(return_value) is int:
+        return return_value
+
+    raise TypeError(
+        f"CLI command must return None, bool, or int; got {type(return_value).__name__}"
     )
 
 
@@ -148,6 +253,15 @@ def cli_function(
     validator: Callable | None = None,
 ) -> Callable:
     """Decorator for Autosubmit CLI functions.
+
+    The decorator is responsible for:
+
+    * creating the sub-command parser;
+    * adding common arguments such as ``expid``;
+    * parsing command-line arguments;
+    * validating options;
+    * handling command exceptions;
+    * converting command return values into process exit codes.
 
     :param options_type: The type of the options for the sub-command.
     :param args_parser: The argparse parser for the sub-command.
@@ -182,6 +296,10 @@ def cli_function(
             """
             parser = args_parser()
 
+            # The sub-command parser knows its own name ("clean", "run", ...),
+            # but the actual CLI command is "autosubmit <sub-command>".
+            parser.prog = f"autosubmit {parser.prog}"
+
             expid_mode = get_expid_mode(options_type)
 
             _add_common_arguments(
@@ -194,7 +312,16 @@ def cli_function(
             if validator is not None:
                 validator(opts)
 
-            return func(opts, **kwargs)
+            try:
+                return_value = func(opts, **kwargs)
+            except KeyboardInterrupt:
+                return 1
+            except Exception as e:  # noqa: BLE001
+                # TODO: We can centralise catching exceptions for command line
+                #       here, and handle --verbose/--debug like in Cylc later.
+                return_value = _exit_from_error(e)
+
+            return _normalise_return_value(return_value)
 
         return _cli_function
 

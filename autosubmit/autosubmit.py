@@ -157,14 +157,6 @@ class CancelAction(argparse.Action):
 
 
 class Autosubmit:
-    """
-    Interface class for autosubmit.
-    """
-
-    @property
-    def experiment_data(self):
-        """Get the current voltage. """
-        return self.experiment_data
 
     # Get the version number from the relevant file. If not, from the autosubmit package
     script_dir = os.path.abspath(os.path.dirname(__file__))
@@ -176,15 +168,6 @@ class Autosubmit:
     changes_path = os.path.join(script_dir, 'CHANGELOG.md')
     autosubmit_version = get_version()
 
-    exit = False
-
-    @staticmethod
-    def environ_init():
-        """Initialise AS environment. """
-        # Python output buffering delays the appearance of stdout and stderr
-        # when output is not directed to a terminal
-        os.environ['PYTHONUNBUFFERED'] = 'true'
-
     @staticmethod
     def parse_args() -> tuple[int, argparse.Namespace | None]:
         """Parse arguments given to an executable and start execution of the command given.
@@ -194,20 +177,8 @@ class Autosubmit:
         when the arguments are valid for the execution of a subcommand. Otherwise,
         they will be ``None``.
         """
-        Autosubmit.environ_init()
         try:
-            BasicConfig.read()
-            parser = MyParser(
-                description='Main executable for autosubmit. ')
-            parser.add_argument('-v', '--version', dest='version', action='store_true')
 
-            log_levels = ('NO_LOG', 'INFO', 'WARNING', 'DEBUG', 'ERROR')
-            parser.add_argument('-lf', '--logfile', choices=log_levels, default='DEBUG', type=str,
-                                help="sets file's log level.")
-            parser.add_argument('-lc', '--logconsole', choices=log_levels, default='WARNING', type=str,
-                                help="sets console's log level")
-
-            subparsers = parser.add_subparsers(dest='command')
             # Run
             subparser = subparsers.add_parser(
                 'run', description="runs specified experiment")

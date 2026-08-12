@@ -21,3 +21,18 @@ These files are the core of the Autosubmit, where all the
 workflows will be handled, processed, and generated
 """
 
+from os import environ
+
+
+def environ_init():
+    """Initialise Autosubmit environment.
+
+    Python output buffering is disabled, so the output of stderr
+    and stdout is not buffered, being written immediately. This
+    avoids issues where the output is missing or written much
+    later.
+    """
+    environ["PYTHONUNBUFFERED"] = "true"
+
+
+environ_init()

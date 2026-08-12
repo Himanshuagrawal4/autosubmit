@@ -15,22 +15,30 @@
 # You should have received a copy of the GNU General Public License
 # along with Autosubmit.  If not, see <http://www.gnu.org/licenses/>.
 
-"""Script for handling experiment monitoring."""
+"""autosubmit
 
-import argparse
-import traceback
-from contextlib import suppress
-from pathlib import Path
+Examples:
+
+    # Display help for this autosubmit command
+    $ autosubmit --help
+
+    # Display help for a sub-command
+    $ autosubmit clean --help
+
+    # Run a sub-command
+    $ autosubmit -lc DEBUG clean a000 --project
+"""
+
+from argparse import ArgumentParser
 from sys import argv, exit
-from typing import cast
-
-from portalocker.exceptions import BaseLockException
 
 from autosubmit.autosubmit import Autosubmit
+from autosubmit.config.basicconfig import BasicConfig
 from autosubmit.helpers.version import get_version
-from autosubmit.log.log import AutosubmitCritical, AutosubmitError, Log
+from autosubmit.log.log import Log
+from autosubmit.scripts._args import create_argparse_parser
 from autosubmit.scripts._entry_points import execute_cmd, iter_commands
-from autosubmit.scripts._terminal import print_contents
+from autosubmit.scripts._terminal import print_contents, supports_color
 
 
 def iter_entry_points(entry_point_name):
@@ -50,15 +58,26 @@ COMMANDS: dict = {
 }
 """Dictionary with the Autosubmit sub-command entry-points."""
 
-HEADER = f"""   ##    ####
-  #  #  #        Autosubmit Experiment and Workflow Manager {get_version()}
- ######  ####    Copyright (C) 2011-2026 Barcelona Supercomputing Center
- #    #      #   (BSC) & Contributors
- #    # #####"""
+if supports_color():
+    CYAN = "\033[36m"
+    ORANGE = "\033[33m"
+    RESET = "\033[0m"
+else:
+    CYAN = ""
+    ORANGE = ""
+    RESET = ""
+
+HEADER = (
+    f"{CYAN}   ##{RESET}    {ORANGE}####{RESET}\n"
+    f"{CYAN}  #  #{RESET}  {ORANGE}#   {RESET}     Autosubmit Experiment and Workflow Manager {get_version()}\n"
+    f"{CYAN} ######{RESET}  {ORANGE}####{RESET}    Copyright (C) 2011-2026 Barcelona Supercomputing Center\n"
+    f"{CYAN} #    #{RESET}  {ORANGE}    #{RESET}   (BSC) & Contributors\n"
+    f"{CYAN} #    #{RESET} {ORANGE}#####{RESET}"
+)
 """Command-line terminal header."""
 
 
-def get_arg_parser() -> argparse.ArgumentParser:
+def get_arg_parser() -> ArgumentParser:
     """Create the top-level argument parser.
 
     This parser intentionally only handles arguments belonging to
@@ -67,80 +86,31 @@ def get_arg_parser() -> argparse.ArgumentParser:
 
     :return: The argument parser.
     """
-    parser = argparse.ArgumentParser(add_help=False)
+    parser = create_argparse_parser(__doc__, add_help=False)
     parser.add_argument(
         "--help", "-h", action="store_true", default=False, dest="help_"
     )
     parser.add_argument(
         "--version", "-v", action="store_true", default=False, dest="version"
     )
-    return parser
-
-
-def delete_lock_file(
-    base_path: str = Log.file_path, lock_file: str = "autosubmit.lock"
-) -> None:
-    """Delete the lock file if it exists. Suppresses permission errors raised.
-
-    :param base_path: Base path to locate the lock file. Defaults to the experiment ``tmp`` directory.
-    :param lock_file: The name of the lock file. Defaults to ``autosubmit.lock``.
-    :return: None
-    """
-    with suppress(PermissionError):
-        Path(base_path, lock_file).unlink(missing_ok=True)
-
-
-def exit_from_error(e: BaseException) -> int:
-    """Called by ``Autosubmit`` when an exception is raised during a command execution.
-
-    Prints the exception in ``CRITICAL`` if it is an ``AutosubmitCritical`` or an
-    ``AutosubmitError`` exception, including any trace attached to the exception.
-
-    Exceptions raised by ``porta-locker` library print a message informing the user
-    about the locked experiment. Other exceptions raised cause the lock to be deleted.
-
-    After printing the exception, this function calls ``os._exit(1)``, which will
-    forcefully exit the executable running.
-
-    :param e: The exception being raised.
-    """
-    err_code = 1
-    trace = traceback.format_exc()
-    try:
-        Log.critical(trace)
-    except Exception:
-        print(trace)
-
-    is_portalocker_error = isinstance(e, BaseLockException)
-    is_autosubmit_error = isinstance(e, (AutosubmitCritical, AutosubmitError))
-
-    if isinstance(e, BaseLockException):
-        Log.warning(
-            "Another Autosubmit instance using the experiment\n. Stop other Autosubmit instances that are "
-            "using the experiment or delete autosubmit.lock file located on the /tmp folder."
-        )
-    else:
-        delete_lock_file()
-
-    if is_autosubmit_error:
-        as_error: AutosubmitError | AutosubmitCritical = cast(
-            AutosubmitError | AutosubmitCritical, e
-        )
-        if as_error.trace:
-            Log.critical(f"Trace: {str(as_error.trace)}")
-        Log.critical(f"{as_error.message} [eCode={as_error.code}]")
-        err_code = as_error.code
-
-    if not is_portalocker_error and not is_autosubmit_error:
-        msg = "Unexpected error: {0}.\n Please report it to Autosubmit Developers through Git: https://github.com/BSC-ES/autosubmit/issues"
-        args = [str(e)]
-        Log.critical(msg.format(*args))
-        err_code = 7000
-
-    Log.info(
-        "More info at https://autosubmit.readthedocs.io/en/master/troubleshooting/error-codes.html"
+    log_levels = ("NO_LOG", "INFO", "WARNING", "DEBUG", "ERROR")
+    parser.add_argument(
+        "-lf",
+        "--logfile",
+        choices=log_levels,
+        default="DEBUG",
+        type=str,
+        help="sets file's log level.",
     )
-    return err_code
+    parser.add_argument(
+        "-lc",
+        "--logconsole",
+        choices=log_levels,
+        default="WARNING",
+        type=str,
+        help="sets console's log level",
+    )
+    return parser
 
 
 def cli_version() -> None:
@@ -159,6 +129,10 @@ def cli_help() -> None:
     print()
     print("Autosubmit is open-source software (GPL-3.0) maintained by the BSC-ES.")
     print()
+
+    parser = get_arg_parser()
+    print(parser.format_help())
+
     print("Available sub-commands:")
     print()
 
@@ -168,32 +142,46 @@ def cli_help() -> None:
 
 
 def _split_command(
-    argv: list[str],
+    command_line_args: list[str],
 ) -> tuple[str | None, list[str], list[str]]:
     """Split top-level arguments from the sub-command arguments.
 
-    :param argv: The command-line arguments.
-    :return: A tuple containing the sub-command name, top-level arguments, and sub-command arguments.
+    The first known Autosubmit command is used as the boundary between
+    top-level arguments and sub-command arguments.
+
+    For example::
+
+        autosubmit -lc DEBUG clean a000
+
+    it becomes::
+
+        command = "clean"
+        top_level_args = ["-lc", "DEBUG"]
+        command_args = ["a000"]
+
+    :param command_line_args: The command-line arguments.
+    :return: A tuple containing the sub-command name, top-level arguments,
+        and sub-command arguments.
     """
-    for index, arg in enumerate(argv):
+    for index, arg in enumerate(command_line_args):
         if arg in COMMANDS:
             return (
                 arg,
-                argv[:index],
-                argv[index + 1 :],
+                command_line_args[:index],
+                command_line_args[index + 1 :],
             )
 
-    return None, argv, []
+    return None, command_line_args, []
 
 
-def _autosubmit(argv: list[str]) -> int:
+def _autosubmit(command_line_args: list[str]) -> int:
     """Run the autosubmit command.
 
     Return the exit code of the command.
 
-    :param argv: The command-line arguments.
+    :param command_line_args: The command-line arguments.
     """
-    command, top_level_args, command_args = _split_command(argv)
+    command, top_level_args, command_args = _split_command(command_line_args)
 
     # Parse ONLY top-level options, for ``autosubmit``.
     opts = get_arg_parser().parse_args(top_level_args)
@@ -220,12 +208,16 @@ def main() -> None:
     """Main entry-point of the Autosubmit workflow manager.
 
     This function is called via a Python console script. This is the implementation of
-    the ``autosubmit`` command. It will parse, validate, and interpret the provided
-    arguments. Based on these arguments, it may fail with a useful message to users
-    or call an Autosubmit sub-command.
+    the ``autosubmit`` command.
+
+    Global options are parsed here. Sub-command options are handled by
+    the corresponding sub-command.
 
     Exits via ``sys.exit`` with the exit code of the sub-command or another appropriate
     error code.
     """
+    # TODO: AS4.x was doing it; is it really necessary? Can it be moved elsewhere?
+    BasicConfig.read()
+
     ret = _autosubmit(argv[1:])
     exit(ret)

@@ -15,13 +15,13 @@
 # You should have received a copy of the GNU General Public License
 # along with Autosubmit.  If not, see <http://www.gnu.org/licenses/>.
 
+"""Code for handling Python entry-points."""
+
 from collections.abc import Generator
 from sys import stderr
 from typing import Any
 
 __all__ = ["execute_cmd", "iter_commands", "parse_docstring"]
-
-"""Code for handling Python entry-points."""
 
 
 def _handle_missing_dependency(entry_point, err: ModuleNotFoundError) -> str:
@@ -54,13 +54,17 @@ def iter_commands(
         except ModuleNotFoundError as exc:
             _handle_missing_dependency(entry_point, exc)
             continue
+
         if getattr(module, "INTERNAL", False):
             # do not list internal commands
             continue
+
         usage: str | None = None
         desc: str | None = None
+
         if hasattr(module, "__doc__") and module.__doc__:
             usage, desc = parse_docstring(module.__doc__)
+
         yield cmd, desc, usage
 
 
@@ -71,8 +75,10 @@ def parse_docstring(docstring: str) -> tuple[str | None, str | None]:
     :return: A tuple containing the usage and description lines.
     """
     lines = [line for line in docstring.splitlines() if line]
+
     usage: str | None = lines[0] if lines else None
     desc: str | None = lines[1] if len(lines) > 1 else None
+
     return usage, desc
 
 
@@ -84,9 +90,8 @@ def execute_cmd(entry_point: Any, *args: str) -> int:
     :return: The exit code of the command. Zero indicates success.
     """
     try:
-        entry_point.load()(*args)
+        return entry_point.load()(*args)
     except ModuleNotFoundError as exc:
         msg = _handle_missing_dependency(entry_point, exc)
         print(msg, file=stderr)
         return 1
-    return 0

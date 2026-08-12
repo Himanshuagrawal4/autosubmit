@@ -17,7 +17,7 @@
 
 """clean
 
-Clean an autosubmit experiment, reducing disk space usage.
+Cleans an autosubmit experiment, reducing disk space usage.
 
 It removes the project directory and outdated plots or stats.
 
@@ -25,6 +25,9 @@ When it deletes plots or stats, it keeps the two newest files
 (i.e. two newest statistics files, and two newest plot files).
 
 Examples:
+
+    # Clean an experiment.
+    $ autosubmit clean a000
 
     # Clean the Autosubmit project folder of an experiment
     $ autosubmit clean --project a000
@@ -34,7 +37,6 @@ Examples:
 """
 
 from argparse import ArgumentParser
-from sys import exit
 
 from autosubmit.experiment.experiment_common import clean
 from autosubmit.scripts._args import (
@@ -67,8 +69,5 @@ def args_parser() -> ArgumentParser:
 
 
 @cli_function(args_parser=args_parser, options_type=CleanOptions)
-def main(opts: CleanOptions):
-    try:
-        clean(opts.expid, opts.project, opts.plot, opts.stats)
-    except KeyboardInterrupt:
-        exit(1)
+def main(opts: CleanOptions) -> int | bool | None:
+    return clean(opts.expid, opts.project, opts.plot, opts.stats)

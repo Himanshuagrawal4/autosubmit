@@ -23,4 +23,5 @@ the workflow loading and task scheduling.
 
 class Scheduler:
 
-    ...
+    exit = False
+    """Whether the scheduler should exit."""

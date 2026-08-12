@@ -15,12 +15,14 @@
 # You should have received a copy of the GNU General Public License
 # along with Autosubmit.  If not, see <http://www.gnu.org/licenses/>.
 
+"""Code for handling terminal interactions."""
+
+from os import environ
 from subprocess import PIPE, Popen
+from sys import stdout
 from textwrap import wrap
 
-__all__ = ["get_width", "print_contents"]
-
-"""Code for handling terminal interactions."""
+__all__ = ["get_width", "print_contents", "supports_color"]
 
 
 def get_width(default=80):
@@ -50,3 +52,12 @@ def print_contents(contents, padding=5, char=".", indent=0):
         )
         for line in desc_lines[1:]:
             print(f"{indent}  {' ' * title_width}{' ' * padding}{line}")
+
+
+def supports_color() -> bool:
+    """Return whether stdout appears to support ANSI colors."""
+    return (
+        stdout.isatty()
+        and environ.get("TERM") != "dumb"
+        and "NO_COLOR" not in environ
+    )
