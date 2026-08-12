@@ -37,8 +37,14 @@ Examples:
 """
 
 from argparse import ArgumentParser
+from sys import exit
 
-from autosubmit.experiment.experiment_common import clean
+from autosubmit.experiment.experiment_common import (
+    clean,
+    experiment_exists,
+    is_valid_experiment_id,
+)
+from autosubmit.log.log import Log
 from autosubmit.scripts._args import (
     AutosubmitOptions,
     cli_function,
@@ -68,6 +74,19 @@ def args_parser() -> ArgumentParser:
     return parser
 
 
-@cli_function(args_parser=args_parser, options_type=CleanOptions)
+def validator(opts: CleanOptions) -> None:
+    """Validate the command-line options."""
+    expid = opts.expid
+
+    if not is_valid_experiment_id(expid):
+        Log.error(f"Invalid experiment id: {expid}")
+        exit(1)
+
+    if not experiment_exists(expid):
+        Log.error(f"Experiment {expid} does not exist")
+        exit(1)
+
+
+@cli_function(args_parser=args_parser, options_type=CleanOptions, validator=validator)
 def main(opts: CleanOptions) -> int | bool | None:
     return clean(opts.expid, opts.project, opts.plot, opts.stats)
