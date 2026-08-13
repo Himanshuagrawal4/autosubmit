@@ -20,28 +20,38 @@
 import os
 import pwd
 import string
+import subprocess
+from contextlib import suppress
 from pathlib import Path
 from shutil import rmtree
+from typing import TYPE_CHECKING
 
 from autosubmit.config.basicconfig import BasicConfig
+from autosubmit.config.configcommon import AutosubmitConfig, load_parameters
 from autosubmit.database import db_common
 from autosubmit.experiment.detail_updater import ExperimentDetails
+from autosubmit.git.autosubmit_git import clone_repository
 from autosubmit.helpers.processes import process_id
 from autosubmit.helpers.utils import user_yes_no_query
 from autosubmit.log.log import AutosubmitCritical, AutosubmitError, Log
+
+if TYPE_CHECKING:
+    from autosubmit.job.job_list import JobList
 
 __all__ = [
     "base36decode",
     "base36encode",
     "check_ownership",
     "clean",
+    "copy_code",
     "copy_experiment",
     "create_required_folders",
     "delete_experiment",
     "experiment_exists",
     "is_valid_experiment_id",
     "new_experiment",
-    "next_experiment_id"
+    "next_experiment_id",
+    "print_job_details",
 ]
 
 Log.get_logger("Autosubmit")
@@ -510,3 +520,145 @@ def clean(expid: str, project: bool, plot: bool, stats: bool) -> bool:
 
     Log.result("Experiment cleaned successfully!")
     return True
+
+
+def copy_code(as_conf: AutosubmitConfig, expid: str, project_type: str, force: bool) -> bool:
+    """Method to copy code from experiment repository to project directory.
+
+    :param as_conf: experiment configuration class
+    :type as_conf: AutosubmitConfig
+    :param expid: experiment identifier
+    :type expid: str
+    :param project_type: project type (git, svn, local)
+    :type project_type: str
+    :param force: if True, overwrites current data
+    :return: True if successful, False if not
+    :rtype: bool
+    """
+
+    project_destination = as_conf.get_project_destination()
+    if project_destination is None or len(project_destination) == 0:
+        if project_type.lower() != "none":
+            raise AutosubmitCritical("Autosubmit couldn't identify the project destination.", 7014)
+
+    if project_type == "git":
+        return clone_repository(as_conf, force)
+    elif project_type == "svn":
+        svn_project_url = as_conf.get_svn_project_url()
+        svn_project_revision = as_conf.get_svn_project_revision()
+        local_proj_dir = os.path.join(
+            BasicConfig.LOCAL_ROOT_DIR, expid, BasicConfig.LOCAL_PROJ_DIR)
+        if os.path.exists(local_proj_dir):
+            Log.info(f"Using project folder: {local_proj_dir}")
+            if not force:
+                Log.debug("The project folder exists. SKIPPING...")
+                return True
+            else:
+                rmtree(local_proj_dir, ignore_errors=True)
+        try:
+            os.mkdir(local_proj_dir)
+        except BaseException as e:
+            raise AutosubmitCritical(f"Project path:{local_proj_dir} can't be created. Revise that the path"
+                                     f" is the correct one.", 7014, str(e))
+
+        Log.debug(f"The project folder {local_proj_dir} has been created.")
+        Log.info(f"Checking out revision {svn_project_revision + ' ' + svn_project_url} into {local_proj_dir}")
+        try:
+            cmd = (f"cd {local_proj_dir}; svn --force-interactive checkout -r {svn_project_revision} "
+                   f"{svn_project_url} {project_destination}")
+            svn_user = as_conf.experiment_data.get("CUSTOM_CONFIG", "").get("USER")
+            if svn_user is not None:
+                cmd += f" --username {svn_user}"
+            svn_password = as_conf.experiment_data.get("CUSTOM_CONFIG", "").get("PASSWORD")
+            if svn_password is not None:
+                cmd += f" --password {svn_password}"
+            output = subprocess.check_output(cmd, shell=True)
+        except subprocess.CalledProcessError:
+            try:
+                rmtree(local_proj_dir, ignore_errors=True)
+            except Exception:
+                pass
+            raise AutosubmitCritical(f"Can not check out revision {svn_project_revision} {svn_project_url} "
+                                     f"into {local_proj_dir}", 7062)
+        Log.debug(f"{output}")
+        Log.debug(f"The project folder {local_proj_dir} has been created.")
+        Log.info(f"Checking out revision {svn_project_revision + ' ' + svn_project_url} into {local_proj_dir}")
+        try:
+            output = subprocess.check_output("cd " + local_proj_dir + "; svn --force-interactive checkout -r " +
+                                             svn_project_revision + " " + svn_project_url + " " +
+                                             project_destination, shell=True)
+        except subprocess.CalledProcessError:
+            try:
+                rmtree(local_proj_dir, ignore_errors=True)
+            except Exception:
+                pass
+            raise AutosubmitCritical(f"Can not check out revision {svn_project_revision} {svn_project_url} "
+                                     f"into {local_proj_dir}", 7062)
+        Log.debug(f"{output}")
+    elif project_type == "local":
+        local_project: str = as_conf.get_local_project_path()
+        if not local_project:
+            raise AutosubmitCritical(
+                "Empty project path! Please change this parameter to a valid one.", 7014)
+        # check if local_project_path is a valid path
+        local_project_path: Path = Path(local_project)
+        if not local_project_path.is_dir():
+            msg = f'Local project path is not a valid path and/or it does not exist: {str(local_project_path)}'
+            raise AutosubmitCritical(msg, 7014)
+
+        local_proj_dir_path: Path = Path(BasicConfig.LOCAL_ROOT_DIR, expid, BasicConfig.LOCAL_PROJ_DIR)
+        project_destination = local_proj_dir_path / project_destination
+
+        # TODO: Move to a new package/file once we simplify ``autosubmit.py``.
+        def copy_contents(from_: Path, to: Path):
+            try:
+                # TODO: Do it in pure-python?
+                Log.info(f"Copying {str(from_)} into {str(to)}")
+                cmd_output = subprocess.check_output(f"cp -R {str(from_)}/* {str(to)}/", shell=True)
+                Log.debug(str(cmd_output))
+            except subprocess.CalledProcessError:
+                with suppress(Exception):
+                    Log.debug(f'Deleting {str(to.parent)}')
+                    rmtree(to.parent)
+                raise AutosubmitCritical(f"Cannot copy {str(from_)} into {str(to.parent)}. Exiting...", 7063)
+
+        if not local_proj_dir_path.exists():
+            Path(local_proj_dir_path).mkdir(parents=True)
+            Path(project_destination).mkdir(parents=True)
+            Log.debug(f"The project folder {local_proj_dir_path} has been created.")
+            copy_contents(Path(local_project_path), project_destination)
+        else:
+            Log.info(f"Using project folder: {str(local_proj_dir_path)}")
+
+            # We use ``rsync`` if the directory already exists, syncing existing files.
+            # If the file does not exist, we create the directory and issue an ``cp``
+            # command to copy the files. Otherwise, we inform the user of no action.
+            if not project_destination.exists():
+                Path(project_destination).mkdir(parents=True)
+                copy_contents(Path(local_project_path), project_destination)
+            elif force:
+                try:
+                    cmd = f"rsync -ach --info=progress2 {str(local_project_path)}/* {str(project_destination)}"
+                    subprocess.call([cmd], shell=True)
+                except (OSError, subprocess.CalledProcessError):
+                    raise AutosubmitCritical(f"Cannot rsync {str(local_project_path)} into "
+                                             f"{str(project_destination.parent)}. Exiting...", 7063)
+            else:
+                # Previously we did not inform users when nothing was copied.
+                Log.info("Local project destination already exists, will not sync project files.")
+
+    return True
+
+
+def print_job_details(job_list: "JobList") -> None:
+    """Log job details.
+
+    :param job_list: The job list object.
+    """
+    current_length = len(job_list.graph.nodes())
+    if current_length > 1000:
+        Log.warning("-d option: Experiment has too many jobs to be printed in the terminal. "
+            f"Maximum job quantity is 1000, your experiment has {str(current_length)} jobs.")
+    else:
+        Log.info(job_list.print_with_status())
+        Log.status(job_list.print_with_status(nocolor=True))

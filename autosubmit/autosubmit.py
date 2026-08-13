@@ -74,11 +74,10 @@ from autosubmit.experiment.experiment_common import (
 )
 from autosubmit.git.autosubmit_git import (
     check_unpushed_changes,
-    clone_repository,
     is_git_repo,
 )
 from autosubmit.helpers.enums import ChunkUnit
-from autosubmit.helpers.utils import check_jobs_file_exists, get_rc_path
+from autosubmit.helpers.utils import get_rc_path
 from autosubmit.helpers.version import get_version
 from autosubmit.history.database_managers.experiment_history_db_manager import (
     get_last_run_id,
@@ -89,7 +88,6 @@ from autosubmit.job.job import Job, WrapperJob
 from autosubmit.job.job_common import Status
 from autosubmit.job.job_grouping import JobGrouping
 from autosubmit.job.job_list import JobList
-from autosubmit.job.job_packager import JobPackager
 from autosubmit.job.job_utils import SubJob, SubJobManager
 from autosubmit.log.log import AutosubmitCritical, AutosubmitError, Log
 from autosubmit.notifications.mail_notifier import MailNotifier
@@ -124,20 +122,6 @@ def signal_handler(signal_received, frame):
     """
     Log.info('Autosubmit will interrupt at the next safe occasion')
     Autosubmit.exit = True
-
-
-def signal_handler_create(signal_received, frame):
-    # Disable all the no-member violations in this function
-    # pylint: disable=W0613
-    """
-    Used to handle KeyboardInterrupt signals while the create method is being executed
-
-    :param signal_received:
-    :param frame:
-    :return:
-    """
-    raise AutosubmitCritical(
-        'Autosubmit has been closed in an unexpected way. Killed or control + c.', 7010)
 
 
 class MyParser(argparse.ArgumentParser):
@@ -277,8 +261,6 @@ class Autosubmit:
             group2.add_argument('-txtlog', '--txt_logfiles', action='store_true', default=False,
                                 help='Generates only txt status file(AS < 3.12b behaviour)')
 
-            # subparser.add_argument('-d', '--detail', action='store_true',
-            #                        default=False, help='Shows Job List view in terminal')
             subparser.add_argument('-v', '--update_version', action='store_true',
                                    default=False, help='Update experiment version')
             subparser.add_argument('-p', '--profile', action='store_true', default=False, required=False,
@@ -448,47 +430,6 @@ class Autosubmit:
                 help='disables the substitution of placeholders by -')
             subparser.add_argument('-v', '--update_version', action='store_true',
                                    default=False, help='Update experiment version')
-            # Create
-            subparser = subparsers.add_parser(
-                'create', description="create specified experiment joblist")
-            subparser.add_argument('expid', help='experiment identifier')
-            plot_group = subparser.add_mutually_exclusive_group(required=False)
-            plot_group.add_argument(
-                "-np",
-                "--noplot",
-                action="store_true",
-                dest="noplot",
-                help="omit plot (default)",
-            )
-            plot_group.add_argument(
-                "-plt",
-                "--plot",
-                action="store_false",
-                dest="noplot",
-                help="generate plot",
-            )
-            subparser.set_defaults(noplot=True)
-            subparser.add_argument('--hide', action='store_true', default=False,
-                                   help='hides plot window')
-            subparser.add_argument('-d', '--detail', action='store_true',
-                                   default=False, help='Show Job List view in terminal')
-            subparser.add_argument('-o', '--output', choices=('pdf', 'png', 'ps', 'svg', 'txt'),
-                                   help='chooses type of output for generated plot')  # Default -o value comes from .conf
-            subparser.add_argument('-group_by', choices=('date', 'member', 'chunk', 'split', 'automatic'), default=None,
-                                   help='Groups the jobs automatically or by date, member, chunk or split')
-            subparser.add_argument('-expand', type=str,
-                                   help='Supply the list of dates/members/chunks to filter the list of jobs. Default = "Any". '
-                                        'LIST = "[ 19601101 [ fc0 [1 2 3 4] fc1 [1] ] 19651101 [ fc0 [16-30] ] ]"')
-            subparser.add_argument(
-                '-expand_status', type=str, help='Select the statuses to be expanded')
-            subparser.add_argument('-cw', '--check_wrapper', action='store_true',
-                                   default=False, help='Generate possible wrapper in the current workflow')
-            subparser.add_argument('-v', '--update_version', action='store_true',
-                                   default=False, help='Update experiment version')
-            subparser.add_argument('-p', '--profile', action='store_true', default=False, required=False,
-                                   help='Prints performance parameters of the execution of this command.')
-            subparser.add_argument(
-                '-f', '--force', action='store_true', default=False, help='force regenerate job_list')
             # Configure
             subparser = subparsers.add_parser(
                 "configure",
@@ -768,8 +709,6 @@ class Autosubmit:
             subparser = subparsers.add_parser('upgrade', description='Updates autosubmit 3 proj files to autosubmit 4')
             subparser.add_argument('expid', help='experiment identifier')
             subparser.add_argument('-f', '--files', nargs='+', type=str, help='list of files')
-            # Readme
-            subparsers.add_parser('readme', description='show readme')
 
             # Cat-log
             subparser = subparsers.add_parser(
@@ -880,9 +819,6 @@ class Autosubmit:
             return Autosubmit.describe(args.expid, args.user)
         elif args.command == 'migrate':
             raise AutosubmitCritical('The command migrate was removed and will be added again in a future release')
-        elif args.command == 'create':
-            return Autosubmit.create(args.expid, args.noplot, args.hide, args.output, args.group_by, args.expand,
-                                     args.expand_status, args.check_wrapper, args.detail, args.profile, args.force)
         elif args.command == 'configure':
             return Autosubmit.configure(
                 args.advanced,
@@ -1434,31 +1370,6 @@ class Autosubmit:
         return exp_id
 
     @staticmethod
-    def _load_parameters(as_conf, job_list, platforms):
-        """Add parameters from configuration files into platform objects, and into the job_list object.
-
-        :param as_conf: Basic configuration handler.\n
-        :type as_conf: AutosubmitConfig object\n
-        :param job_list: Handles the list as a unique entity.\n
-        :type job_list: JobList() object\n
-        :param platforms: List of platforms related to the experiment.\n
-        :type platforms: List() of Platform Objects. e.g EcPlatform(), SlurmPlatform().
-        :return: Nothing, modifies input.
-        """
-
-        Log.debug("Loading HPC parameters...")
-        # Platform = from DEFAULT.HPCARCH, e.g. marenostrum4
-        if as_conf.get_platform() not in platforms.keys():
-            Log.warning("Main platform is not defined in platforms.yml")
-        else:
-            platform = platforms[as_conf.get_platform()]
-            platform.add_parameters(as_conf)
-        # Attach parameters to JobList
-        as_conf.experiment_data['STARTDATES'] = []
-        for date in job_list._date_list:
-            as_conf.experiment_data['STARTDATES'].append(date2str(date, job_list.get_date_format()))
-
-    @staticmethod
     def inspect(expid: str, lst: str, filter_chunks: str, filter_status: str, filter_section: str, force=False,
                 check_wrapper=False, quick=False) -> bool:
         """Generates cmd files experiment.
@@ -1603,70 +1514,6 @@ class Autosubmit:
         except BaseException:
             raise
         return 1
-
-    @staticmethod
-    def generate_scripts_andor_wrappers(as_conf, job_list, only_wrappers=False, jobs=None):
-        """
-        :param as_conf: Class that handles basic configuration parameters of Autosubmit. \n
-        :type as_conf: AutosubmitConfig() Object \n
-        :param job_list: Representation of the jobs of the experiment, keeps the list of jobs inside. \n
-        :type job_list: JobList() Object \n
-        :param only_wrappers: True when coming from Autosubmit.create(). False when coming from Autosubmit.inspect(), \n
-        :type only_wrappers: Boolean \n
-        :param jobs: Optional list of jobs to process.\n
-        :type jobs: list\n
-        :return: Nothing\n
-        :rtype: \n
-        """
-        # We don't want to store inspect/-cw related jobs and edges stuff
-        job_list.disable_save = True
-        Log.warning("Generating the auxiliary job_list used for the -CW flag.")
-        date_list = as_conf.get_date_list()
-        if len(date_list) != len(set(date_list)):
-            raise AutosubmitCritical(
-                'There are repeated start dates!', 7014)
-        wrapper_jobs = {}
-        for wrapper_section, wrapper_data in as_conf.experiment_data.get("WRAPPERS", {}).items():
-            if type(wrapper_data) is not dict:
-                continue
-            wrapper_jobs[wrapper_section] = as_conf.get_wrapper_jobs(wrapper_data)
-        Log.info("Aux Job_list was generated successfully")
-
-        # Load platforms.
-        submitter = ParamikoSubmitter(as_conf=as_conf)
-        hpcarch = as_conf.get_platform()
-
-        Autosubmit._load_parameters(as_conf, job_list, submitter.platforms)
-        platforms_to_test = set()
-        for job in job_list.get_job_list():
-            if job.platform_name == "" or job.platform_name is None:
-                job.platform_name = hpcarch
-            job.platform = submitter.platforms[job.platform_name]
-            if job.platform is not None and job.platform != "":
-                platforms_to_test.add(job.platform)
-        job_list.update_list(as_conf, False)
-        # Loading parameters again
-        Autosubmit._load_parameters(as_conf, job_list, submitter.platforms)
-        # Related to TWO_STEP_START new variable defined in expdef
-        # TODO: For another day, this was a workaround in AS 3 to fake dependencies for crossdate, this should not be longer neccesary
-        unparsed_two_step_start = as_conf.get_parse_two_step_start()
-        if unparsed_two_step_start != "":
-            job_list.parse_jobs_by_filter(unparsed_two_step_start)
-
-        for job in job_list.get_job_list():
-            if job.status != Status.WAITING and job.status != Status.READY:
-                job.status = Status.WAITING
-            job.update_parameters(as_conf, set_attributes=True, reset_logs=False)
-        while job_list.get_active():
-            Autosubmit.submit_ready_jobs(as_conf, job_list, platforms_to_test, True,
-                                         only_wrappers)
-            for job in job_list.get_job_list():
-                if job.wrapper_type is not None:
-                    job.status = Status.COMPLETED
-            job_list.update_list(as_conf, False)
-        for job in job_list.get_job_list():
-            job.status = Status.WAITING
-        job_list.disable_save = False
 
     @staticmethod
     def manage_wrapper_job(as_conf: AutosubmitConfig, job_list: JobList, wrapper_job: "WrapperJob") -> "WrapperJob":
@@ -2362,88 +2209,6 @@ class Autosubmit:
             else:
                 raise AutosubmitCritical("Issues while checking the connectivity of platforms.",
                                          7010, issues + "\n" + ssh_config_issues)
-
-    @staticmethod
-    def submit_ready_jobs(as_conf: AutosubmitConfig, job_list: JobList, platforms_to_test: list[ParamikoPlatform],
-                          inspect=False,
-                          only_wrappers=False) -> None:
-
-        """Gets READY jobs and send them to the platforms if there is available space on the queues.
-
-        :param as_conf: autosubmit config object
-        :type as_conf: AutosubmitConfig object
-        :param job_list: job list to check
-        :type job_list: JobList object
-        :param platforms_to_test: platforms used
-        :type platforms_to_test: set of Platform Objects, e.g. SgePlatform(), SlurmPlatform().
-        :param inspect: True if coming from generate_scripts_andor_wrappers().
-        :type inspect: Boolean
-        :param only_wrappers: True if it comes from create -cw, False if it comes from inspect -cw.
-        :type only_wrappers: Boolean
-        :return: True if at least one job was submitted, False otherwise
-        """
-        wrapper_errors = {}
-        any_job_submitted = False
-        # Check section jobs
-        if not only_wrappers and not inspect:
-            jobs_section = set([job.section for job in job_list.get_ready()])
-            for section in jobs_section:
-                if check_jobs_file_exists(as_conf, section):
-                    raise AutosubmitCritical(f"Job {section} does not have a correct template// template not found",
-                                             7014)
-
-        for platform_interface in platforms_to_test:
-            packager = JobPackager(as_conf, platform_interface, job_list)
-            packages_to_submit = packager.build_packages()
-
-            scripts_to_submit_by_section, x11_scripts_to_submit_by_section = platform_interface.prepare_submission(
-                as_conf,
-                job_list,
-                packages_to_submit,
-                inspect=inspect,
-                only_wrappers=only_wrappers)
-            if not only_wrappers and not inspect:
-                if scripts_to_submit_by_section:
-                    for section, scripts_to_submit_by_name in scripts_to_submit_by_section.items():
-                        try:
-                            platform_interface.process_ready_jobs(scripts_to_submit_by_name)
-                            any_job_submitted = True
-                        except Exception:
-                            job_list.save_jobs()
-                            raise
-                    job_list.save_jobs()
-
-                if x11_scripts_to_submit_by_section:
-                    for section, x11_scripts in x11_scripts_to_submit_by_section.items():
-                        # X11 only works sequentially, so we need to process them one by one, and not in parallel by section like the normal scripts.
-                        for script_name, package in x11_scripts.items():
-                            try:
-                                platform_interface.process_ready_jobs({script_name: package})
-                                any_job_submitted = True
-                            except Exception:
-                                if not inspect:
-                                    job_list.save_jobs()
-                                raise
-                    job_list.save_jobs()
-
-            wrapper_errors.update(packager.wrappers_with_error)
-            job_list.save_wrappers(scripts_to_submit_by_section, as_conf, preview=inspect)
-
-        Autosubmit.check_deadlock(wrapper_errors, any_job_submitted, job_list)
-
-    @staticmethod
-    def check_deadlock(wrapper_errors: dict, any_job_submitted: bool, job_list: JobList) -> None:
-        """Check for deadlock situations and raise an exception if detected.
-        :param wrapper_errors: Dictionary of wrapper errors.
-        :param any_job_submitted: Boolean indicating if any job was submitted.
-        :param job_list: JobList object containing the jobs.
-        """
-        if wrapper_errors and not any_job_submitted and len(job_list.get_in_queue()) == 0:
-            # Deadlock situation
-            err_msg = ""
-            for wrapper in wrapper_errors:
-                err_msg += f"wrapped_jobs:{wrapper} in {wrapper_errors[wrapper]}\n"
-            raise AutosubmitCritical(err_msg, 7014)
 
     @staticmethod
     def monitor(expid: str, file_format: str, lst: str, filter_chunks: str, filter_status: str, filter_section: str,
@@ -3443,22 +3208,6 @@ class Autosubmit:
         return update_experiment_description_version(expid, description=new_description)
 
     @staticmethod
-    def database_backup(expid):
-        if BasicConfig.DATABASE_BACKEND == 'sqlite':
-            try:
-                database_path = os.path.join(BasicConfig.JOBDATA_DIR, f"job_data_{expid}.db")
-                backup_path = os.path.join(BasicConfig.JOBDATA_DIR, f"job_data_{expid}.sql")
-                command = f"sqlite3 {database_path} .dump > {backup_path} "
-                Log.debug("Backing up jobs_data...")
-                subprocess.call(command, shell=True)
-                Log.debug("Jobs_data database backup completed.")
-            except BaseException:
-                Log.debug("Jobs_data database backup failed.")
-        elif BasicConfig.DATABASE_BACKEND == 'postgres':
-            # TODO: Implement Postgres backup
-            Log.debug("Postgres database backup not implemented yet.")
-
-    @staticmethod
     def rocrate(expid: str, path: Path) -> 'ROCrate | None':
         """Produces an RO-Crate archive for an Autosubmit experiment.
 
@@ -3754,343 +3503,6 @@ class Autosubmit:
                     if copy:
                         shutil.copyfile(os.path.join(as_conf.get_project_dir(), as_conf.get_file_jobs_conf()),
                                         jobs_destiny)
-
-    @staticmethod
-    def create(expid: str, noplot: bool, hide: bool, output='pdf', group_by: str | None = None,
-               expand: list | None = [], expand_status: str | None = [], check_wrappers=False,
-               detail=False, profile=False, force=False) -> int:
-        """Creates job list for given experiment. Configuration files must be valid before executing this process.
-
-        :param detail: Show Job List view in terminal
-        :param check_wrappers: Generate possible wrapper in the current workflow
-        :param expand_status: Select the statuses to be expanded
-        :param expand: Supply the list of dates/members/chunks to filter the list of jobs.
-        :param group_by: Groups the jobs automatically by date, member, chunk or split
-        :param expid: Experiment identifier
-        :param noplot: if True, method omits final plotting of the jobs list. Only needed on large experiments when
-            plotting time can be much larger than creation time.
-        :return: True if successful, False if not
-        :param hide: hides plot window
-        :param hide: hides plot window
-        :param output: plot's file format. It can be pdf, png, ps or svg
-        :param profile: Whether to use a profiler during the execution of the command or not.
-        :param force: Whether to force the creation of a new job object or not.
-        """
-        # Start profiling if the flag has been used
-        if profile:
-            from .profiler.profiler import Profiler
-            profiler = Profiler(expid)
-            profiler.start()
-
-        # checking if there is a lock file to avoid multiple running on the same expid
-        try:
-            check_ownership(expid, raise_error=True)
-            exp_path = os.path.join(BasicConfig.LOCAL_ROOT_DIR, expid)
-            tmp_path = os.path.join(exp_path, BasicConfig.LOCAL_TMP_DIR)
-            with Lock(os.path.join(tmp_path, 'autosubmit.lock'), timeout=1) as fh:
-                try:
-                    Log.info(
-                        "Preparing .lock file to avoid multiple instances with same expid.")
-
-                    as_conf = AutosubmitConfig(expid, BasicConfig, YAMLParserFactory())
-                    # Get original configuration
-                    as_conf.reload(force_load=True, only_experiment_data=True)
-                    # Getting output type provided by the user in config, 'pdf' as default
-                    try:
-                        if not Autosubmit._copy_code(as_conf, expid, as_conf.get_project_type(), False):
-                            return False
-                    except AutosubmitCritical:
-                        raise
-                    except BaseException as e:
-                        raise AutosubmitCritical(
-                            "Error obtaining the project data, check the parameters related to PROJECT and GIT/SVN or LOCAL sections",
-                            code=7014, trace=str(e))
-                    # Update configuration with the new config in the dist ( if any )
-                    as_conf.check_conf_files(running_time=False, force_load=True, no_log=False)
-                    if len(as_conf.experiment_data.get("JOBS",
-                                                       {})) == 0 and "CUSTOM_CONFIG" in as_conf.experiment_data.get(
-                        "DEFAULT", {}):
-                        raise AutosubmitCritical(
-                            f'Job list is empty\nCheck if there are YML files in {as_conf.experiment_data.get("DEFAULT", "").get("CUSTOM_CONFIG", "")}',
-                            code=7015)
-                    output_type = as_conf.get_output_type()
-
-                    if not os.path.exists(os.path.join(exp_path, "db")):
-                        raise AutosubmitCritical(f"The db folder doesn't exists. Make sure that the 'db'"
-                                                 f" folder exists in the following path: {exp_path}", code=6013)
-                    if not os.path.exists(os.path.join(exp_path, "plot")):
-                        raise AutosubmitCritical(f"The plot folder doesn't exists. Make sure that the 'plot'"
-                                                 f" folder exists in the following path: {exp_path}", code=6013)
-
-                    # Load parameters
-                    Log.info("Loading parameters...")
-                    parameters = as_conf.load_parameters()
-
-                    date_list = as_conf.get_date_list()
-                    if len(date_list) != len(set(date_list)):
-                        raise AutosubmitCritical('There are repeated start dates!', 7014)
-                    num_chunks = as_conf.get_num_chunks()
-                    chunk_ini = as_conf.get_chunk_ini()
-                    member_list = as_conf.get_member_list()
-                    # print("Run only members {0}".format(run_only_members))
-                    if len(member_list) != len(set(member_list)):
-                        raise AutosubmitCritical(
-                            "There are repeated member names!")
-                    rerun = as_conf.get_rerun()
-
-                    Log.info("\nCreating the jobs list...")
-                    job_list = JobList(expid, as_conf, YAMLParserFactory())
-                    date_format = ''
-                    if as_conf.get_chunk_size_unit() == ChunkUnit.HOUR :
-                        date_format = 'H'
-                    for date in date_list:
-                        if date.hour > 1:
-                            date_format = 'H'
-                        if date.minute > 1:
-                            date_format = 'M'
-
-                    job_list.generate(as_conf, date_list, member_list, num_chunks, chunk_ini, parameters, date_format,
-                                      as_conf.get_retrials(),
-                                      as_conf.get_default_job_type(), force=force, full_load=True)
-                    if str(rerun).lower() == "true":
-                        job_list.rerun(as_conf.get_rerun_jobs(), as_conf)
-                    else:
-                        job_list.remove_rerun_only_jobs()
-                    job_list.clear_generate()
-                    for job in job_list.get_job_list():
-                        if not job.is_wrapper:
-                            job.wrapper_type = None
-                            job.packed = False
-                    as_conf.save()
-
-                    groups_dict = {}
-                    # Setting up job historical database header. Must create a new run.
-                    # Historical Database: Setup new run
-                    try:
-                        exp_history = ExperimentHistory(expid)
-                        exp_history.initialize_database()
-
-                        # exp_history.create_new_experiment_run(as_conf.get_chunk_size_unit(), as_conf.get_chunk_size(), as_conf.get_full_config_as_json(), job_list.get_job_list())
-                        run_dc = exp_history.process_status_changes(job_list.get_job_list(),
-                                                                    chunk_unit=as_conf.get_chunk_size_unit(),
-                                                                    chunk_size=as_conf.get_chunk_size(),
-                                                                    current_config=as_conf.get_full_config_as_json(),
-                                                                    create=True)
-                        job_list.run_id = run_dc.run_id if run_dc else None
-                        Autosubmit.database_backup(expid)
-                    except Exception:
-                        Log.printlog("Historic database seems corrupted, AS will repair it and resume the run",
-                                     Log.INFO)
-                        try:
-                            Autosubmit.database_fix(expid)
-                        except Exception:
-                            Log.warning(
-                                "Couldn't recover the Historical database, AS will continue without it, GUI may be affected")
-                    if detail:
-                        output = 'txt'
-                    if output == 'txt':
-                        noplot = False
-                    try:
-                        Log.info("\nPlotting the jobs list...")
-                        if (
-                            len(as_conf.experiment_data.get("WRAPPERS", {})) > 0
-                            and check_wrappers
-                        ):
-                            as_conf.check_conf_files(
-                                running_time=True, force_load=True, no_log=False
-                            )
-                            Autosubmit.generate_scripts_andor_wrappers(
-                                as_conf, job_list, True
-                            )
-                            job_list.load_wrappers(preview=check_wrappers)
-                    except AutosubmitCritical as e:
-                        Log.warning(
-                            f"Couldn't generate a preview of the wrappers due: {e}"
-                        )
-
-                    if not noplot:
-                        from .monitor.monitor import Monitor
-                        if group_by:
-                            status = []
-                            if expand_status:
-                                for s in expand_status.split():
-                                    status.append(
-                                        Autosubmit._get_status(s.upper()))
-
-                            job_grouping = JobGrouping(group_by, copy.deepcopy(job_list.get_job_list()), job_list,
-                                                       expand_list=expand, expanded_status=status)
-                            groups_dict = job_grouping.group_jobs()
-                        monitor_exp = Monitor(edge_info=job_list.graph_dict_by_job_name)
-                        # if output is set, use output
-                        monitor_exp.generate_output(
-                            expid,
-                            job_list.get_job_list(),
-                    os.path.join(BasicConfig.LOCAL_ROOT_DIR, expid, "tmp", f"LOG_{expid}"),
-                            output if output is not None else output_type,
-                            list(job_list.job_package_map.values()),
-                            not hide,
-                            groups=groups_dict,
-                            job_list_object=job_list,
-                        )
-                    Log.result("\nJob list created successfully")
-                    Log.warning(
-                        "Remember to MODIFY the MODEL config files!")
-                    fh.flush()
-                    os.fsync(fh.fileno())
-                    if detail:
-                        Autosubmit.detail(job_list)
-                    return 0
-                # catching Exception
-                except KeyboardInterrupt:
-                    # Setting signal handler to handle subsequent CTRL-C
-                    signal.signal(signal.SIGINT, signal_handler_create)
-                    fh.flush()
-                    os.fsync(fh.fileno())
-                    raise AutosubmitCritical("Stopped by user input", 7010)
-                except BaseException:
-                    raise
-        finally:
-            if profile:
-                profiler.stop()
-
-    @staticmethod
-    def detail(job_list):
-        current_length = len(job_list.graph.nodes())
-        if current_length > 1000:
-            Log.warning(
-                "-d option: Experiment has too many jobs to be printed in the terminal. Maximum job quantity is 1000, your experiment has " + str(
-                    current_length) + " jobs.")
-        else:
-            Log.info(job_list.print_with_status())
-            Log.status(job_list.print_with_status(nocolor=True))
-
-    @staticmethod
-    def _copy_code(as_conf: AutosubmitConfig, expid: str, project_type: str, force: bool) -> bool:
-        """Method to copy code from experiment repository to project directory.
-
-        :param as_conf: experiment configuration class
-        :type as_conf: AutosubmitConfig
-        :param expid: experiment identifier
-        :type expid: str
-        :param project_type: project type (git, svn, local)
-        :type project_type: str
-        :param force: if True, overwrites current data
-        :return: True if successful, False if not
-        :rtype: bool
-        """
-
-        project_destination = as_conf.get_project_destination()
-        if project_destination is None or len(project_destination) == 0:
-            if project_type.lower() != "none":
-                raise AutosubmitCritical("Autosubmit couldn't identify the project destination.", 7014)
-
-        if project_type == "git":
-            return clone_repository(as_conf, force)
-        elif project_type == "svn":
-            svn_project_url = as_conf.get_svn_project_url()
-            svn_project_revision = as_conf.get_svn_project_revision()
-            local_proj_dir = os.path.join(
-                BasicConfig.LOCAL_ROOT_DIR, expid, BasicConfig.LOCAL_PROJ_DIR)
-            if os.path.exists(local_proj_dir):
-                Log.info(f"Using project folder: {local_proj_dir}")
-                if not force:
-                    Log.debug("The project folder exists. SKIPPING...")
-                    return True
-                else:
-                    shutil.rmtree(local_proj_dir, ignore_errors=True)
-            try:
-                os.mkdir(local_proj_dir)
-            except BaseException as e:
-                raise AutosubmitCritical(f"Project path:{local_proj_dir} can't be created. Revise that the path"
-                                         f" is the correct one.", 7014, str(e))
-
-            Log.debug(f"The project folder {local_proj_dir} has been created.")
-            Log.info(f"Checking out revision {svn_project_revision + ' ' + svn_project_url} into {local_proj_dir}")
-            try:
-                cmd = (f"cd {local_proj_dir}; svn --force-interactive checkout -r {svn_project_revision} "
-                       f"{svn_project_url} {project_destination}")
-                svn_user = as_conf.experiment_data.get("CUSTOM_CONFIG", "").get("USER")
-                if svn_user is not None:
-                    cmd += f" --username {svn_user}"
-                svn_password = as_conf.experiment_data.get("CUSTOM_CONFIG", "").get("PASSWORD")
-                if svn_password is not None:
-                    cmd += f" --password {svn_password}"
-                output = subprocess.check_output(cmd, shell=True)
-            except subprocess.CalledProcessError:
-                try:
-                    shutil.rmtree(local_proj_dir, ignore_errors=True)
-                except Exception:
-                    pass
-                raise AutosubmitCritical(f"Can not check out revision {svn_project_revision} {svn_project_url} "
-                                         f"into {local_proj_dir}", 7062)
-            Log.debug(f"{output}")
-            Log.debug(f"The project folder {local_proj_dir} has been created.")
-            Log.info(f"Checking out revision {svn_project_revision + ' ' + svn_project_url} into {local_proj_dir}")
-            try:
-                output = subprocess.check_output("cd " + local_proj_dir + "; svn --force-interactive checkout -r " +
-                                                 svn_project_revision + " " + svn_project_url + " " +
-                                                 project_destination, shell=True)
-            except subprocess.CalledProcessError:
-                try:
-                    shutil.rmtree(local_proj_dir, ignore_errors=True)
-                except Exception:
-                    pass
-                raise AutosubmitCritical(f"Can not check out revision {svn_project_revision} {svn_project_url} "
-                                         f"into {local_proj_dir}", 7062)
-            Log.debug(f"{output}")
-        elif project_type == "local":
-            local_project: str = as_conf.get_local_project_path()
-            if not local_project:
-                raise AutosubmitCritical(
-                    "Empty project path! Please change this parameter to a valid one.", 7014)
-            # check if local_project_path is a valid path
-            local_project_path: Path = Path(local_project)
-            if not local_project_path.is_dir():
-                msg = f'Local project path is not a valid path and/or it does not exist: {str(local_project_path)}'
-                raise AutosubmitCritical(msg, 7014)
-
-            local_proj_dir_path: Path = Path(BasicConfig.LOCAL_ROOT_DIR, expid, BasicConfig.LOCAL_PROJ_DIR)
-            project_destination = local_proj_dir_path / project_destination
-
-            # TODO: Move to a new package/file once we simplify ``autosubmit.py``.
-            def copy_contents(from_: Path, to: Path):
-                try:
-                    # TODO: Do it in pure-python?
-                    Log.info(f"Copying {str(from_)} into {str(to)}")
-                    cmd_output = subprocess.check_output(f"cp -R {str(from_)}/* {str(to)}/", shell=True)
-                    Log.debug(str(cmd_output))
-                except subprocess.CalledProcessError:
-                    with suppress(Exception):
-                        Log.debug(f'Deleting {str(to.parent)}')
-                        shutil.rmtree(to.parent)
-                    raise AutosubmitCritical(f"Cannot copy {str(from_)} into {str(to.parent)}. Exiting...", 7063)
-
-            if not local_proj_dir_path.exists():
-                Path(local_proj_dir_path).mkdir(parents=True)
-                Path(project_destination).mkdir(parents=True)
-                Log.debug(f"The project folder {local_proj_dir_path} has been created.")
-                copy_contents(Path(local_project_path), project_destination)
-            else:
-                Log.info(f"Using project folder: {str(local_proj_dir_path)}")
-
-                # We use ``rsync`` if the directory already exists, syncing existing files.
-                # If the file does not exist, we create the directory and issue an ``cp``
-                # command to copy the files. Otherwise, we inform the user of no action.
-                if not project_destination.exists():
-                    Path(project_destination).mkdir(parents=True)
-                    copy_contents(Path(local_project_path), project_destination)
-                elif force:
-                    try:
-                        cmd = f"rsync -ach --info=progress2 {str(local_project_path)}/* {str(project_destination)}"
-                        subprocess.call([cmd], shell=True)
-                    except (OSError, subprocess.CalledProcessError):
-                        raise AutosubmitCritical(f"Cannot rsync {str(local_project_path)} into "
-                                                 f"{str(project_destination.parent)}. Exiting...", 7063)
-                else:
-                    # Previously we did not inform users when nothing was copied.
-                    Log.info("Local project destination already exists, will not sync project files.")
-
-        return True
 
     @staticmethod
     def change_status(
@@ -4895,35 +4307,6 @@ class Autosubmit:
                 return True
         except Exception:
             raise
-
-    @staticmethod
-    def _get_status(s):
-        """Convert job status from str to Status.
-
-        :param s: status string
-        :type s: str
-        :return: status instance
-        :rtype: Status
-        """
-        s = s.upper()
-        if s == 'READY':
-            return Status.READY
-        elif s == 'COMPLETED':
-            return Status.COMPLETED
-        elif s == 'WAITING':
-            return Status.WAITING
-        elif s == 'HELD':
-            return Status.HELD
-        elif s == 'SUSPENDED':
-            return Status.SUSPENDED
-        elif s == 'FAILED':
-            return Status.FAILED
-        elif s == 'RUNNING':
-            return Status.RUNNING
-        elif s == 'QUEUING':
-            return Status.QUEUING
-        elif s == 'UNKNOWN':
-            return Status.UNKNOWN
 
     @staticmethod
     def _get_members(out):
