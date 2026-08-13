@@ -15,7 +15,7 @@
 # You should have received a copy of the GNU General Public License
 # along with Autosubmit.  If not, see <http://www.gnu.org/licenses/>.
 
-"""autosubmit clean [OPTIONS] ARGS
+"""run
 
 Runs a workflow.
 
@@ -24,3 +24,28 @@ Examples:
     $ autosubmit clean a000
 """
 
+from argparse import ArgumentParser
+
+from autosubmit.scripts._args import (
+    ExpidOptions,
+    cli_function,
+    create_argparse_parser,
+)
+from autosubmit.scripts._validators import validate_expid
+
+
+class RunOptions(ExpidOptions):
+    """Options for the run command."""
+
+
+def args_parser() -> ArgumentParser:
+    parser = create_argparse_parser(__doc__)
+
+    return parser
+
+
+@cli_function(
+    args_parser=args_parser, options_type=RunOptions, validators=validate_expid
+)
+def main(opts: RunOptions) -> int | bool | None:
+    return None

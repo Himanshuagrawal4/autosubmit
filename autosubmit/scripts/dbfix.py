@@ -23,20 +23,18 @@ Removed in 4.2.0 (joblist pull request)!
 """
 
 from argparse import ArgumentParser
-from pathlib import Path
 
 from autosubmit.log.log import Log
 from autosubmit.scripts._args import (
-    AutosubmitOptions,
+    ExpidOptions,
     cli_function,
     create_argparse_parser,
 )
+from autosubmit.scripts._validators import validate_expid
 
 
-class DbfixOptions(AutosubmitOptions):
+class DbfixOptions(ExpidOptions):
     """Options for the dbfix command."""
-
-    expid: str
 
 
 def args_parser() -> ArgumentParser:
@@ -44,7 +42,9 @@ def args_parser() -> ArgumentParser:
     return create_argparse_parser(__doc__)
 
 
-@cli_function(args_parser=args_parser, options_type=DbfixOptions)
+@cli_function(
+    args_parser=args_parser, options_type=DbfixOptions, validators=validate_expid
+)
 def main(_: DbfixOptions) -> int | bool | None:
     Log.error("Removed in 4.2.0 (joblist pull request)!")
     return 1

@@ -24,13 +24,24 @@ from contextlib import suppress
 from enum import Enum
 from functools import wraps
 from pathlib import Path
-from typing import Any, cast, get_type_hints
+from typing import TYPE_CHECKING, Any, TypeVar, cast, get_type_hints
 
 from portalocker.exceptions import BaseLockException
 
 from autosubmit.log.log import AutosubmitCritical, AutosubmitError, Log
 
-__all__ = ["AutosubmitOptions", "ExpidMode", "cli_function", "create_argparse_parser"]
+if TYPE_CHECKING:
+    from autosubmit.profiler.profiler import Profiler
+    from autosubmit.scripts._validators import Validator
+
+__all__ = [
+    "AutosubmitOptions",
+    "ExpidMode",
+    "ExpidOptions",
+    "OptionsT",
+    "cli_function",
+    "create_argparse_parser",
+]
 
 
 class AutosubmitOptions(Namespace):
@@ -38,6 +49,19 @@ class AutosubmitOptions(Namespace):
 
     update_version: bool
     """Whether to update the experiment version on disk or database."""
+    profile: bool
+    """Whether to profile the command execution."""
+
+
+OptionsT = TypeVar("OptionsT", bound=AutosubmitOptions)
+"""Generic type for options objects."""
+
+
+class ExpidOptions(AutosubmitOptions):
+    """Options that contain an experiment identifier."""
+
+    expid: str
+    """The experiment identifier."""
 
 
 class ExpidMode(str, Enum):
@@ -103,12 +127,21 @@ def _add_common_arguments(
         # TODO: is optional required at all?
         parser.add_argument("expid", type=str, nargs="?", help="Experiment identifier")
 
+    # Update the Autosubmit version of the experiment when running the command requested.
     parser.add_argument(
         "-v",
         "--update_version",
         action="store_true",
         default=False,
         help="Update experiment version",
+    )
+    # Run the command requested with a profiler.
+    parser.add_argument(
+        "--profile",
+        action="store_true",
+        default=False,
+        required=False,
+        help="Prints performance parameters of the execution of this command",
     )
 
     # TODO: add --debug here or --verbose later...
@@ -250,7 +283,7 @@ def cli_function(
     *,
     args_parser: Callable[[], ArgumentParser],
     options_type: type[AutosubmitOptions],
-    validator: Callable | None = None,
+    validators: "Validator[OptionsT] | list[Validator[OptionsT]] | None" = None,
 ) -> Callable:
     """Decorator for Autosubmit CLI functions.
 
@@ -265,7 +298,7 @@ def cli_function(
 
     :param options_type: The type of the options for the sub-command.
     :param args_parser: The argparse parser for the sub-command.
-    :param validator: A validation function for the sub-command.
+    :param validators: A validation function for the sub-command.
     :raises ValueError: If ``options_type`` or ``args_parser`` are not provided.
     """
     if options_type is None:
@@ -309,8 +342,28 @@ def cli_function(
 
             opts = parser.parse_args(args, namespace=options_type())
 
-            if validator is not None:
-                validator(opts)
+            if validators is not None:
+                validators_list = [validators] if callable(validators) else validators
+                for validator in validators_list:
+                    validator(opts)
+
+            profiler: "Profiler | None" = None
+
+            if opts.profile:
+                from autosubmit.profiler.profiler import Profiler
+
+                expid = opts.expid if hasattr(opts, "expid") else "noexpid"
+                trace = opts.profile_trace if hasattr(opts, "profile_trace") else False
+                profile_max_iterations = (
+                    opts.profile_max_iterations
+                    if hasattr(opts, "profile_max_iterations")
+                    else 0
+                )
+                profiler = Profiler(
+                    expid, trace_enabled=trace, max_checkpoints=profile_max_iterations
+                )
+                profiler.start()
+                profiler.iteration_checkpoint(0, 0)
 
             try:
                 return_value = func(opts, **kwargs)
@@ -320,6 +373,9 @@ def cli_function(
                 # TODO: We can centralise catching exceptions for command line
                 #       here, and handle --verbose/--debug like in Cylc later.
                 return_value = _exit_from_error(e)
+            finally:
+                if profiler is not None:
+                    profiler.stop()
 
             return _normalise_return_value(return_value)
 

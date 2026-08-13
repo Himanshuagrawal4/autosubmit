@@ -27,7 +27,6 @@ import re
 import shutil
 import signal
 import subprocess
-import sys
 import tarfile
 import threading
 import time
@@ -105,10 +104,6 @@ from autosubmit.utils import (
 if TYPE_CHECKING:
     from rocrate.rocrate import ROCrate
 
-"""Main module for autosubmit. Only contains an interface class to all functionality implemented on autosubmit."""
-
-sys.path.insert(0, os.path.abspath('.'))
-
 
 def signal_handler(signal_received, frame):
     # Disable all the no-member violations in this function
@@ -122,13 +117,6 @@ def signal_handler(signal_received, frame):
     """
     Log.info('Autosubmit will interrupt at the next safe occasion')
     Autosubmit.exit = True
-
-
-class MyParser(argparse.ArgumentParser):
-    def error(self, message):
-        sys.stderr.write(f'error: {message}\n')
-        self.print_help()
-        sys.exit(2)
 
 
 class CancelAction(argparse.Action):
@@ -1865,14 +1853,6 @@ class Autosubmit:
 
         """
         Autosubmit.exit = False
-        # Start profiling if the flag has been used
-        if profile:
-            from .profiler.profiler import Profiler
-            profiler = Profiler(expid, trace_enabled=trace, max_checkpoints=profile_max_iterations)
-            profiler.start()
-            profiler.iteration_checkpoint(0, 0)
-        else:
-            profiler = None
 
         # Initialize common folders'
         try:
@@ -2103,9 +2083,6 @@ class Autosubmit:
             raise
         except BaseException:
             raise
-        finally:
-            if profiler:
-                profiler.stop()
 
         # Suppress in case ``job_list`` was not defined yet...
         with suppress(NameError):
@@ -2237,12 +2214,6 @@ class Autosubmit:
         """
         from .monitor.monitor import Monitor
 
-        # Start profiling if the flag has been used
-        if profile:
-            from .profiler.profiler import Profiler
-            profiler = Profiler(expid)
-            profiler.start()
-
         try:
             Log.info("Getting job list...")
             as_conf = AutosubmitConfig(expid, BasicConfig, YAMLParserFactory())
@@ -2254,16 +2225,10 @@ class Autosubmit:
                 expid, as_conf, monitor=True, new=False, run_mode=False)
             Log.debug("Job list restored from db")
         except AutosubmitError as e:
-            if profile:
-                profiler.stop()
             raise AutosubmitCritical(e.message, e.code, e.trace)
         except AutosubmitCritical:
-            if profile:
-                profiler.stop()
             raise
         except BaseException:
-            if profile:
-                profiler.stop()
             raise
 
         try:
@@ -2295,8 +2260,6 @@ class Autosubmit:
 
                     jobs = [job for job in jobs if job.name in selected_job_names]
         except BaseException as e:
-            if profile:
-                profiler.stop()
             raise AutosubmitCritical("Issues during the job_list generation. Maybe due I/O error", 7040, str(e))
 
         # WRAPPERS
@@ -2310,8 +2273,6 @@ class Autosubmit:
                     job_list.run_id = get_last_run_id(expid)
                 job_list.load_wrappers(preview=check_wrapper)
         except BaseException as e:
-            if profile:
-                profiler.stop()
             raise AutosubmitCritical("Issues during the wrapper loading, may be related to IO issues", 7040, str(e))
 
         groups_dict = {}
@@ -2326,8 +2287,6 @@ class Autosubmit:
                     jobs), job_list, expand_list=expand, expanded_status=status)
                 groups_dict = job_grouping.group_jobs()
         except BaseException as e:
-            if profile:
-                profiler.stop()
             raise AutosubmitCritical(
                 "Jobs can't be grouped, perhaps you're using an invalid format. Take a look into readthedocs", 7011,
                 str(e))
@@ -2373,10 +2332,6 @@ class Autosubmit:
             raise AutosubmitCritical(
                 "An error has occurred while printing the workflow status. Check if you have X11 redirection and an img viewer correctly set",
                 7014, str(e))
-        finally:
-            if profile:
-                profiler.stop()
-
         return True
 
     @staticmethod

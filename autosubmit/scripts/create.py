@@ -31,25 +31,19 @@ TODO: finish examples
 """
 
 from argparse import ArgumentParser
-from sys import exit
 
-from autosubmit.experiment.experiment_common import (
-    experiment_exists,
-    is_valid_experiment_id,
-)
-from autosubmit.log.log import Log
 from autosubmit.scripts._args import (
-    AutosubmitOptions,
+    ExpidOptions,
     cli_function,
     create_argparse_parser,
 )
+from autosubmit.scripts._validators import validate_expid
 from autosubmit.workflow import create
 
 
-class CreateOptions(AutosubmitOptions):
+class CreateOptions(ExpidOptions):
     """Options for the create command."""
 
-    expid: str
     noplot: bool
     hide: bool
     output: str
@@ -58,7 +52,6 @@ class CreateOptions(AutosubmitOptions):
     expand_status: str
     check_wrapper: bool
     detail: bool
-    profile: bool
     force: bool
 
 
@@ -120,15 +113,6 @@ def args_parser() -> ArgumentParser:
         help="Generate possible wrapper in the current workflow",
     )
     parser.add_argument(
-        "-p",
-        "--profile",
-        action="store_true",
-        default=False,
-        required=False,
-        help="Prints performance parameters of the execution of this command.",
-    )
-    # TODO: move force too to cli_function?
-    parser.add_argument(
         "-f",
         "--force",
         action="store_true",
@@ -138,22 +122,9 @@ def args_parser() -> ArgumentParser:
     return parser
 
 
-def validator(opts: CreateOptions) -> None:
-    """Validate the command-line options."""
-    expid = opts.expid
-
-    if not is_valid_experiment_id(expid):
-        Log.error(f"Invalid experiment id: {expid}")
-        exit(1)
-
-    if not experiment_exists(expid):
-        Log.error(f"Experiment {expid} does not exist")
-        exit(1)
-
-    # TODO: add check_ownership, move this validator to somewhere like .validators?
-
-
-@cli_function(args_parser=args_parser, options_type=CreateOptions, validator=validator)
+@cli_function(
+    args_parser=args_parser, options_type=CreateOptions, validators=validate_expid
+)
 def main(opts: CreateOptions) -> int | bool | None:
     return create(
         opts.expid,

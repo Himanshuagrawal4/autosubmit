@@ -23,20 +23,19 @@ Removed in 4.2.0 (joblist pull request)!
 """
 
 from argparse import ArgumentParser
-from pathlib import Path
 
 from autosubmit.log.log import Log
 from autosubmit.scripts._args import (
-    AutosubmitOptions,
+    ExpidOptions,
     cli_function,
     create_argparse_parser,
 )
+from autosubmit.scripts._validators import validate_expid
 
 
-class SqlitefixOptions(AutosubmitOptions):
+class SqlitefixOptions(ExpidOptions):
     """Options for the sqlitefix command."""
 
-    expid: str
     force: bool
 
 
@@ -52,7 +51,9 @@ def args_parser() -> ArgumentParser:
     return parser
 
 
-@cli_function(args_parser=args_parser, options_type=SqlitefixOptions)
+@cli_function(
+    args_parser=args_parser, options_type=SqlitefixOptions, validators=validate_expid
+)
 def main(_: SqlitefixOptions) -> int | bool | None:
     Log.error("Removed in 4.2.0 (joblist pull request)!")
     return 1
