@@ -26,8 +26,11 @@ Examples:
     # Create the workflow graph of an experiment
     $ autosubmit create a000
 
-    # Create the workflow ...
-TODO: finish examples
+    # Create the workflow graph generating a PDF plot and open it
+    $ autosubmit create --plot a000
+
+    # Create the workflow graph of an experiment with wrappers
+    $ autosubmit create -cw a000
 """
 
 from argparse import ArgumentParser
