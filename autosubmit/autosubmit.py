@@ -4,14 +4,12 @@ import datetime
 import json
 import locale
 import os
-import platform
 import pwd
 import re
 import shutil
 import signal
 import subprocess
 import tarfile
-import threading
 import time
 import warnings
 from collections import defaultdict
@@ -27,7 +25,6 @@ from portalocker import Lock
 from portalocker.exceptions import BaseLockException
 from ruamel.yaml import YAML
 
-import autosubmit.helpers.autosubmit_helper as AutosubmitHelper
 import autosubmit.statistics.utils as StatisticsUtils
 from autosubmit.config.basicconfig import BasicConfig
 from autosubmit.config.configcommon import AutosubmitConfig
@@ -80,28 +77,6 @@ from autosubmit.utils import (
 if TYPE_CHECKING:
     from rocrate.rocrate import ROCrate
 
-
-def signal_handler(signal_received, frame):
-    # Disable all the no-member violations in this function
-    # pylint: disable=W0613
-    """
-    Used to handle interrupt signals, allowing autosubmit to clean before exit
-
-    :param signal_received:
-    :param frame:
-    :return:
-    """
-    Log.info('Autosubmit will interrupt at the next safe occasion')
-    Autosubmit.exit = True
-
-
-class CancelAction(argparse.Action):
-    def __call__(self, parser, namespace, values, option_string=None):
-        setattr(namespace, self.dest, True)
-        if namespace.filter_status.upper() == "SUBMITTED, QUEUING, RUNNING " or namespace.target.upper() == "FAILED":
-            pass
-        else:
-            parser.error("-fs and -t can only be used when --cancel is provided")
 
 
 class Autosubmit:
@@ -533,31 +508,6 @@ class Autosubmit:
             subparser.add_argument('ID', metavar='ID',
                                    help='An ID of a Workflow (eg a000) or a Job (eg a000_20220401_fc0_1_1_APPLICATION).')
 
-            # stop
-            subparser = subparsers.add_parser(
-                'stop', description='Completely stops an autosubmit run process')
-            group = subparser.add_mutually_exclusive_group(required=True)
-            group.add_argument('expid', help='experiment identifiers separated by commas',
-                               nargs='?')
-            subparser.add_argument('-f', '--force', default=False, action='store_true',
-                                   help='Forces to stop autosubmit process, equivalent to kill -9')
-            group.add_argument('-a', '--all', default=False, action='store_true',
-                               help='Stop all current running autosubmit processes, will ask for confirmation unless -y is used')
-            group.add_argument('-fa', '--force_all', default=False, action='store_true',
-                               help='Stop all current running autosubmit processes')
-            subparser.add_argument(
-                "-y",
-                "--yes",
-                default=False,
-                action="store_true",
-                help="Automatically answer yes to prompts",
-            )
-            subparser.add_argument('-c', '--cancel', action=CancelAction, default=False, nargs=0,
-                                   help='Orders to the schedulers to stop active jobs.')
-            subparser.add_argument('-fs', '--filter_status', type=str, default="SUBMITTED, QUEUING, RUNNING",
-                                   help='Select the status (one or more) to filter the list of jobs.')
-            subparser.add_argument('-t', '--target', type=str, default="FAILED", metavar='STATUS',
-                                   help='Final status of killed jobs. Default is FAILED.')
             args, unknown = parser.parse_known_args()
             if args.version:
                 Log.info(Autosubmit.autosubmit_version)
@@ -675,10 +625,6 @@ class Autosubmit:
 
         elif args.command == 'cat-log':
             return Autosubmit.cat_log(args.ID, args.file, args.mode, args.inspect)
-
-        elif args.command == 'stop':
-            return Autosubmit.stop(args.expid, args.force, args.all, args.force_all, args.cancel, args.filter_status,
-                                   args.target, args.yes)
 
     @staticmethod
     def _check_folders(expid, as_conf):
@@ -1381,37 +1327,6 @@ class Autosubmit:
         return jobs_to_check, job_changes_tracker
 
     @staticmethod
-    def get_historical_database(expid, job_list, as_conf):
-        """Get the historical database for the experiment.
-
-        :param expid: a string with the experiment id
-        :param job_list: a JobList object
-        :param as_conf: a AutosubmitConfig object
-        :return: an experiment history object
-        """
-        exp_history = None
-        try:
-            # Historical Database: Can create a new run if there is a difference in the number of jobs or if the current run does not exist.
-            exp_history = ExperimentHistory(expid)
-            exp_history.initialize_database()
-            run_dc = exp_history.process_status_changes(job_list.get_job_list(), as_conf.get_chunk_size_unit(),
-                                                        as_conf.get_chunk_size(),
-                                                        current_config=as_conf.get_full_config_as_json())
-            job_list.run_id = run_dc.run_id if run_dc else None
-            Autosubmit.database_backup(expid)
-        except Exception:
-            Log.warning(f"Couldn't access the historical database for experiment {expid}")
-
-        try:
-            ExperimentStatus(expid).set_as_running()
-        except Exception as e:
-            # Connection to status database ec_earth.db can fail.
-            # API worker will fix the status.
-            Log.debug(f"Autosubmit couldn't set your experiment as running on the autosubmit times database: "
-                      f"{os.path.join(BasicConfig.DB_DIR, BasicConfig.AS_TIMES_DB)}. Exception: {str(e)}", 7003)
-        return exp_history
-
-    @staticmethod
     def process_historical_data_iteration(job_list, job_changes_tracker, expid):
         """Process the historical data for the current iteration.
 
@@ -1424,153 +1339,6 @@ class Autosubmit:
         if len(job_changes_tracker) > 0:
             exp_history.process_job_list_changes_to_experiment_totals(job_list.get_job_list())
             Autosubmit.database_backup(expid)
-
-    @staticmethod
-    def prepare_run(
-            expid: str,
-            start_time: str | None = None,
-            start_after: str | None = None,
-            run_only_members: str | None = None,
-            recover: bool = False,
-            check_scripts: bool = False,
-            submitter: ParamikoSubmitter | None = None
-    ) -> tuple[
-        JobList,
-        ParamikoSubmitter,
-        ExperimentHistory | None,
-        str | None,
-        AutosubmitConfig,
-        set[Platform],
-        bool,
-    ]:
-        """Prepare the run of the experiment.
-
-        :param expid: a string with the experiment id.
-        :param start_time: a string with the starting time of the experiment.
-        :param start_after: a string with the experiment id to start after.
-        :param run_only_members: a string with the members to run.
-        :param recover: a boolean to indicate if the experiment is recovering from a failure.
-        :param check_scripts: Whether to check the scripts before submitting.
-        :param submitter: the actual loaded platforms if any
-        :return: a Union
-        """
-        host = platform.node()
-        # Init the AutosubmitConfig and check that every file exists, and it is a valid configuration.
-        as_conf = AutosubmitConfig(expid, BasicConfig, YAMLParserFactory())
-        as_conf.check_conf_files(running_time=True, force_load=True)
-        if not recover:
-            # Database stuff, to check if the experiment is active or not.
-            try:
-                # Handling starting time
-                AutosubmitHelper.handle_start_time(start_time)
-                # Start after completion trigger block
-                AutosubmitHelper.handle_start_after(start_after, expid)
-                # Handling run_only_members
-            except AutosubmitCritical:
-                raise
-            except BaseException as e:
-                raise AutosubmitCritical("Failure during setting the start time check trace for details", 7014, str(e))
-            os.system('clear')
-            if threading.current_thread().name is threading.main_thread():
-                signal.signal(signal.SIGINT, signal_handler)
-            else:
-                Log.debug('Not setting signal handler: Autosubmit running within a thread.')
-            # The time between running iterations, default to 10 seconds. Can be changed by the user
-            safetysleeptime = as_conf.get_safetysleeptime()
-            retrials = as_conf.get_retrials()
-            Log.debug(f"The Experiment name is: {expid}")
-            Log.debug(f"Sleep: {safetysleeptime}")
-            Log.debug(f"Default retrials: {retrials}")
-            # Is where Autosubmit stores the job_list and wrapper packages to the disc.
-            db_dir = os.path.join(
-                BasicConfig.LOCAL_ROOT_DIR, expid, 'db')
-            Log.debug(f"Starting from job list restored from {db_dir} files")
-
-        if not submitter:
-            submitter = ParamikoSubmitter(as_conf=as_conf)
-        # Tries to load the job_list from disk, discarding any changes in running time ( if recovery ).
-        # Could also load a backup from previous iteration.
-        # The submit ready functions will cancel all job submitted if one submitted in that iteration had issues,
-        # so it should be safe to recover from a backup without losing job ids
-
-        if recover:
-            Log.info("Recovering job_list")
-        try:
-            job_list = Autosubmit.load_job_list(
-                expid, as_conf, new=False, full_load=False, submitter=submitter,
-                check_failed_jobs=True, run_mode=False)
-
-        except OSError as e:
-            raise AutosubmitError(
-                "Job_list not found", 6016, str(e))
-        except AutosubmitCritical as e:
-            raise AutosubmitCritical(
-                "Corrupted job_list, backup couldn't be restored", 7040, e.message)
-        except BaseException as e:
-            Log.debug(f"Error while loading job_list: {str(e)}")
-            raise AutosubmitCritical(
-                "Corrupted job_list, backup couldn't be restored", 7040, str(e))
-        Log.debug(f"Length of the jobs list: {len(job_list)}")
-        if recover:
-            Log.info("Recovering parameters info")
-        # This function name is not clear after the transformation it received across years.
-        # What it does, is to load and transform all as_conf.experiment_data into a 1D dict stored in job_list object.
-        Autosubmit._load_parameters(
-            as_conf, job_list, submitter.platforms)
-        Log.debug("Checking experiment templates...")
-        # Load only platforms used by the experiment, by looking at JOBS.$JOB.PLATFORM. So Autosubmit only establishes connections to the machines that are used.
-        # Also, it ignores platforms used by "COMPLETED/FAILED" jobs as they are no need any more. ( in case of recovery or run a workflow that were already running )
-        # This function, looks at %JOBS.$JOB.FILE% ( mandatory ) and %JOBS.$JOB.CHECK% ( default True ).
-        # Checks the contents of the .sh/.py/r files and looks for AS placeholders.
-        try:
-            if check_scripts:
-                job_list.check_scripts(as_conf)
-        except Exception as e:
-            raise AutosubmitCritical("Error while checking job templates", 7014, str(e))
-
-        # Check if the user wants to continue using wrappers and loads the appropriate info.
-        if as_conf.experiment_data.get("WRAPPERS", None) is not None:
-            try:
-                job_list.run_id = get_last_run_id(expid)
-                job_list.load_wrappers()
-            except OSError as e:
-                raise AutosubmitError("wrappers not found in job_list database", 6016, str(e))
-        if recover:
-            Log.info("Recovering wrappers... Done")
-
-        Log.debug("Checking job_list current status")
-        job_list.update_list(as_conf)
-        job_list.clear_generate()
-        job_list.save_jobs()
-        as_conf.save()
-        if not recover:
-            Log.info(f"Autosubmit is running with v{Autosubmit.autosubmit_version}")
-            # Before starting main loop, setup historical database tables and main information
-        # Check if the user has launch autosubmit run with -rom option ( previously named -rm )
-        allowed_members = AutosubmitHelper.get_allowed_members(run_only_members, as_conf)
-        if allowed_members:
-            # Set allowed members after checks have been performed.
-            # This triggers the setter and main logic of the -rm feature.
-            job_list.run_members = allowed_members
-            Log.result(f"Only jobs with member value in {str(allowed_members)} or no member will be allowed in this "
-                       f"run. Also, those jobs already SUBMITTED, QUEUING, or RUNNING will be allowed to complete and"
-                       f" will be tracked.")
-        if not recover:
-            # This function, looks at the "TWO_STEP_START" variable in the experiment configuration file.
-            # This may not be necessary anymore as the same can be achieved by using the new DEPENDENCIES dict.
-            # I replicated the same functionality in the new DEPENDENCIES dict using crossdate wrappers of
-            # auto-monarch da ( documented in rst .)
-            # We can look at it when auto-monarch starts to use AS 4.0, now it is maintained for compatibility.
-            unparsed_two_step_start = as_conf.get_parse_two_step_start()
-            if unparsed_two_step_start != "":
-                job_list.parse_jobs_by_filter(unparsed_two_step_start)
-            Log.debug("Running job data structure")
-            exp_history = Autosubmit.get_historical_database(expid, job_list, as_conf)
-            # establish the connection to all platforms
-            # Restore is misleading, it is actually a "connect" function when the recover flag is not set.
-            Autosubmit.restore_platforms(job_list.submitter.platforms_object, as_conf=as_conf)
-            return job_list, submitter, exp_history, host, as_conf, job_list.submitter.platforms_object, False
-        return job_list, submitter, None, None, as_conf, job_list.submitter.platforms_object, True
 
     @staticmethod
     def check_non_wrapped_jobs(platforms_to_test: list[Platform], job_list: JobList, as_conf: AutosubmitConfig,
@@ -3306,81 +3074,3 @@ class Autosubmit:
                 raise AutosubmitCritical(f'The job log file {file} found is not a file: {workflow_log_file}', 7011)
 
             return view_file(workflow_log_file, mode) == 0
-
-    @staticmethod
-    def stop(expids: str, force=False, all_expids=False, force_all=False, cancel=False,
-             current_status="", status="FAILED", force_yes=False) -> bool:
-        """The stop command allows users to stop the desired experiments.
-
-        :param expids: expids to stop
-        :type expids: str
-        :param force: force the stop of the experiment
-        :type force: bool
-        :param all_expids: stop all experiments
-        :type all_expids: bool
-        :param force_all: force the stop of all experiments
-        :type force_all: bool
-        :param cancel: cancel the jobs of the experiment
-        :type cancel: bool
-        :param current_status: what status to change # defaults to all active jobs.
-        :type current_status: str
-        :param status: status to change the active jobs to
-        :type status: str
-        :param force_yes: force yes answer to prompts
-        :type force_yes: bool
-        """
-        from autosubmit.helpers.processes import process_id, retrieve_expids
-        from autosubmit.job.job_utils import cancel_jobs
-
-        if status not in Status.VALUE_TO_KEY.values():
-            raise AutosubmitCritical(f"Invalid status. Expected one of {Status.VALUE_TO_KEY.keys()}", 7011)
-
-        try:
-            current_status = current_status.replace(',', ' ').split(' ')
-            current_status = [status.upper() for status in filter(lambda x: x, current_status)]
-            current_status = [Status.KEY_TO_VALUE[x.strip()] for x in current_status]
-        except KeyError:
-            raise AutosubmitCritical(f"Invalid status -fs. All values must match one "
-                                     f"of {Status.VALUE_TO_KEY.keys()}", 7011)
-        if all_expids:
-            expid_list: list[str] = retrieve_expids()
-        else:
-            expid_list = expids.replace(',', ' ').split(' ')
-            expid_list = [expid.lower() for expid in filter(lambda x: x, expid_list)]
-
-        truthy_values = ["true", "yes", "y", "1", ""]
-        if not force_all:
-            expid_list: list[str] = [
-                expid_in_list
-                for expid_in_list in expid_list
-                if force_yes or input(
-                    f"Confirm stopping the experiment: {expid_in_list} (y/n)[enter=y]? ").lower() in truthy_values
-            ]
-
-        sig_to_process = signal.SIGKILL if force else signal.SIGINT
-        killed_expids = []
-        for expid_in_list in expid_list:
-            pid: int = process_id(expid_in_list)
-            if not pid or pid <= 1:
-                Log.info(f"Expid {expid_in_list} was not running")
-                continue
-            try:
-                os.kill(pid, sig_to_process)
-                killed_expids.append(expid_in_list)
-            except Exception as e:
-                Log.warning(
-                    f"An error occurred while stopping the autosubmit process for expid '{expid_in_list}': {str(e)}")
-
-        for expid_in_list in killed_expids:
-            if not force:
-                Log.info(f"Checking the status of the expid: {expid_in_list}")
-                while True:
-                    if not process_id(expid_in_list):
-                        Log.info(f"Expid {expid_in_list} is stopped")
-                        break
-                    Log.info(f"Waiting for the autosubmit run to safety stop: {expid_in_list}")
-                    sleep(5)
-            if cancel:
-                job_list, _, _, _, _, _, _ = Autosubmit.prepare_run(expid_in_list, check_scripts=False)
-                cancel_jobs(job_list, active_jobs_filter=current_status, target_status=status)
-        return True

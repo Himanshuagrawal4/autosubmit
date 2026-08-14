@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING, Any, TypeVar, cast, get_type_hints
 
 from portalocker.exceptions import BaseLockException
 
+from autosubmit.helpers.version import get_version
 from autosubmit.log.log import AutosubmitCritical, AutosubmitError, Log
 
 if TYPE_CHECKING:
@@ -316,6 +317,8 @@ def cli_function(
         def _cli_function(*args, **kwargs):
             """Run the decorator.
 
+            Ensures every autosubmit sub-command prints the Autosubmit version used.
+
             If ``expid`` is ``True``, the sub-command requires an experiment ID, and
             we check that the argparse arguments do not contain one yet and add the
             experiment ID to the arguments.
@@ -327,6 +330,9 @@ def cli_function(
 
             The ``args_parser`` is used to call the function.
             """
+            autosubmit_version = get_version()
+            Log.info(f"Autosubmit v{autosubmit_version}")
+
             parser = args_parser()
 
             # The sub-command parser knows its own name ("clean", "run", ...),

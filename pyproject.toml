@@ -166,6 +166,7 @@ readme = "autosubmit.scripts.readme:main"
 run = "autosubmit.scripts.run:main"
 setstatus = "autosubmit.scripts.setstatus:main"
 sqlitefix = "autosubmit.scripts.sqlitefix:main"
+stop = "autosubmit.scripts.stop:main"
 
 [tool.ruff.lint]
 ignore = [

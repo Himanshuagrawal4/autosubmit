@@ -55,7 +55,7 @@ def print_contents(contents, padding=5, char=".", indent=0):
 
 
 def supports_color() -> bool:
-    """Return whether stdout appears to support ANSI colors."""
+    """Return whether stdout appears to support ANSI colours."""
     return (
         stdout.isatty()
         and environ.get("TERM") != "dumb"

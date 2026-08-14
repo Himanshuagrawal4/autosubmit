@@ -32,7 +32,6 @@ Examples:
 from argparse import ArgumentParser
 from sys import argv, exit
 
-from autosubmit.autosubmit import Autosubmit
 from autosubmit.config.basicconfig import BasicConfig
 from autosubmit.helpers.version import get_version
 from autosubmit.log.log import Log
@@ -115,7 +114,7 @@ def get_arg_parser() -> ArgumentParser:
 
 def cli_version() -> None:
     """Print the version of Autosubmit."""
-    Log.info(Autosubmit.autosubmit_version)
+    Log.info(get_version())
 
 
 def cli_help() -> None:

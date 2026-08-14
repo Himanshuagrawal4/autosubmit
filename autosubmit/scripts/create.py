@@ -41,7 +41,7 @@ from autosubmit.scripts._args import (
     create_argparse_parser,
 )
 from autosubmit.scripts._validators import validate_expid
-from autosubmit.workflow import create
+from autosubmit.workflow.manage import create
 
 
 class CreateOptions(ExpidOptions):
