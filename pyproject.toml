@@ -164,6 +164,7 @@ create = "autosubmit.scripts.create:main"
 dbfix = "autosubmit.scripts.dbfix:main"
 readme = "autosubmit.scripts.readme:main"
 run = "autosubmit.scripts.run:main"
+setstatus = "autosubmit.scripts.setstatus:main"
 sqlitefix = "autosubmit.scripts.sqlitefix:main"
 
 [tool.ruff.lint]
