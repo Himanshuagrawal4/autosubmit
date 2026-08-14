@@ -38,7 +38,7 @@ Examples:
 
 from argparse import ArgumentParser
 
-from autosubmit.experiment.experiment_common import clean
+from autosubmit.experiment.manage import clean
 from autosubmit.scripts._args import (
     ExpidOptions,
     cli_function,

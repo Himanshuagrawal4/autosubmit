@@ -174,7 +174,8 @@ ignore = [
     "E501",
     "F401",
     "FA102",
-    "RUF010"
+    "RUF010",
+    "UP037"
 ]
 
 # NOTE: used to inspect dead code from time to time.

@@ -42,13 +42,6 @@ from autosubmit.database.db_common import (
 from autosubmit.database.db_manager_historical import HistoricalDbManager
 from autosubmit.database.db_manager_job_list import JobsDbManager
 from autosubmit.experiment.detail_updater import ExperimentDetails
-from autosubmit.experiment.experiment_common import (
-    check_ownership,
-    copy_experiment,
-    create_required_folders,
-    delete_experiment,
-    new_experiment,
-)
 from autosubmit.git.autosubmit_git import (
     check_unpushed_changes,
     is_git_repo,
@@ -58,7 +51,6 @@ from autosubmit.history.database_managers.experiment_history_db_manager import (
     get_last_run_id,
 )
 from autosubmit.history.experiment_history import ExperimentHistory
-from autosubmit.history.experiment_status import ExperimentStatus
 from autosubmit.job.job import Job, WrapperJob
 from autosubmit.job.job_common import Status
 from autosubmit.job.job_grouping import JobGrouping
@@ -73,6 +65,7 @@ from autosubmit.platforms.platform import Platform
 from autosubmit.utils import (
     as_conf_default_values,
 )
+from experiment.utils import get_experiment_owner
 
 if TYPE_CHECKING:
     from rocrate.rocrate import ROCrate
@@ -651,9 +644,7 @@ class Autosubmit:
 
     @staticmethod
     def _init_logs(args, console_level='INFO', log_level='DEBUG', expid='None'):
-        Log.set_console_level(console_level)
-        exp_path = None
-        tmp_path = None
+
         aslogs_path = None
         as_conf = None
         owner = False
@@ -742,17 +733,8 @@ class Autosubmit:
                         #       as good as we can do for now.
                         create_required_folders(expid, Path(exp_path))
 
-                as_conf = AutosubmitConfig(expid, BasicConfig, YAMLParserFactory())
-                as_conf.reload(force_load=True)
+            # BRUNO: already moved.
 
-                if args.command not in ["expid", "upgrade"] and len(as_conf.experiment_data) == 0:
-                    raise AutosubmitCritical(
-                        f"Experiment {expid} has no yml data. Please, if you really wish to use "
-                        f"AS 4 prompt:\nautosubmit upgrade {expid}", 7012)
-
-                # delete is treated differently
-                owner, _eadmin, _current_owner = Autosubmit._check_ownership_and_set_last_command(as_conf, expid,
-                                                                                                args.command)
             # TODO: include changes into _setup_log_files
             Autosubmit._setup_log_files(args.command, expids, expid, owner, tmp_path, aslogs_path, exp_path, log_level,
                                         console_level)
@@ -786,10 +768,6 @@ class Autosubmit:
                 exp_id = ""
             else:
                 exp_id = "_" + expid
-            if args.command not in expid_less:
-                exp_path = os.path.join(BasicConfig.LOCAL_ROOT_DIR, expid)
-                if not os.path.exists(exp_path):
-                    raise AutosubmitCritical("Experiment does not exist", 7012)
             Log.set_file(os.path.join(BasicConfig.GLOBAL_LOG_DIR,
                                       args.command + exp_id + '.log'), "out", log_level)
             Log.set_file(os.path.join(BasicConfig.GLOBAL_LOG_DIR,
@@ -813,87 +791,6 @@ class Autosubmit:
         Log.info(f"Autosubmit is running with {Autosubmit.autosubmit_version}")
         if owner:
             Autosubmit._check_folders(expid, as_conf)
-
-    @staticmethod
-    def _setup_log_files(
-            command: str,
-            expids: list[str],
-            expid: str,
-            owner: bool,
-            tmp_path: str,
-            aslogs_path: str,
-            exp_path: str,
-            log_level: str,
-            console_level: str = 'DEBUG'
-    ) -> None:
-        """
-        Set up log files and permissions for the given command and experiment.
-
-        :param command: Name of the command being executed.
-        :type command: str
-        :param expids: List of experiment IDs.
-        :type expids: list[str]
-        :param expid: Experiment ID.
-        :type expid: str
-        :param owner: Whether the current user is the owner.
-        :type owner: bool
-        :param tmp_path: Path to the temporary directory.
-        :type tmp_path: str
-        :param aslogs_path: Path to the autosubmit logs directory.
-        :type aslogs_path: str
-        :param exp_path: Path to the experiment directory.
-        :type exp_path: str
-        :param log_level: Log level for file output.
-        :type log_level: str
-        """
-        Log.set_console_level(console_level)
-        Path(tmp_path).mkdir(mode=0o775, exist_ok=True)
-        Path(aslogs_path).mkdir(mode=0o775, exist_ok=True)
-        if command in ['stop', 'delete']:
-            exp_id = "_".join(expids)
-            Log.set_file(os.path.join(BasicConfig.GLOBAL_LOG_DIR,
-                                      command + '_' + exp_id + '.log'), "out", log_level)
-            Log.set_file(os.path.join(BasicConfig.GLOBAL_LOG_DIR,
-                                      command + '_' + exp_id + '_err.log'), "err")
-        else:
-            if owner:
-                os.chmod(tmp_path, 0o775)
-                with suppress(PermissionError, FileNotFoundError, Exception):
-                    os.chmod(f'{exp_path}/status', 0o775)
-                Log.set_file(os.path.join(aslogs_path, command + '.log'), "out", log_level)
-                Log.set_file(os.path.join(aslogs_path, command + '_err.log'), "err")
-                if command == "run":
-                    if os.path.exists(os.path.join(aslogs_path, 'jobs_active_status.log')):
-                        os.remove(os.path.join(aslogs_path, 'jobs_active_status.log'))
-                    if os.path.exists(os.path.join(aslogs_path, 'jobs_failed_status.log')):
-                        os.remove(os.path.join(aslogs_path, 'jobs_failed_status.log'))
-                        Log.set_file(os.path.join(aslogs_path, 'jobs_active_status.log'), "status")
-                        Log.set_file(os.path.join(aslogs_path, 'jobs_failed_status.log'), "status_failed")
-            else:
-                st = os.stat(tmp_path)
-                oct_perm = str(oct(st.st_mode))[-3:]
-                if int(oct_perm[1]) in [6, 7] or int(oct_perm[2]) in [6, 7]:
-                    Log.set_file(os.path.join(tmp_path, command + '.log'), "out", log_level)
-                    Log.set_file(os.path.join(tmp_path, command + '_err.log'), "err")
-                else:
-                    Log.set_file(os.path.join(BasicConfig.GLOBAL_LOG_DIR,
-                                              command + expid + '.log'), "out", log_level)
-                    Log.set_file(os.path.join(BasicConfig.GLOBAL_LOG_DIR,
-                                              command + expid + '_err.log'), "err")
-                    Log.printlog(f"Permissions of {tmp_path} are {oct_perm}. The log is being written in the "
-                                 f"{BasicConfig.GLOBAL_LOG_DIR} path instead of {oct_perm}. "
-                                 f"Please tell to the owner to fix the permissions")
-        Log.file_path = tmp_path
-
-    @staticmethod
-    def _check_ownership_and_set_last_command(as_conf, expid, command):
-        if command not in ["monitor", "describe", "delete", "report", "stats"]:
-            owner, eadmin, current_owner = check_ownership(expid, raise_error=True)
-        else:
-            owner, eadmin, current_owner = check_ownership(expid, raise_error=False)
-        if owner:
-            as_conf.set_last_as_command(command)
-        return owner, eadmin, current_owner
 
     @staticmethod
     def generate_as_config(
@@ -2604,8 +2501,6 @@ class Autosubmit:
         :param expid: experiment identifier
         :type expid: str
         """
-        check_ownership(expid, raise_error=True)
-
         as_conf = AutosubmitConfig(expid, BasicConfig, YAMLParserFactory())
         as_conf.reload(force_load=True)
         as_conf.check_expdef_conf()

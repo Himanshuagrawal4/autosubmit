@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING, Any, TypeVar, cast, get_type_hints
 
 from portalocker.exceptions import BaseLockException
 
+from autosubmit.config.configcommon import AutosubmitConfig
 from autosubmit.helpers.version import get_version
 from autosubmit.log.log import AutosubmitCritical, AutosubmitError, Log
 
@@ -280,6 +281,37 @@ def _normalise_return_value(return_value: Any) -> int:
     )
 
 
+def _pre_initialise_command(command: str, opts: AutosubmitOptions) -> None:
+    """Autosubmit sub-command pre-initialisation.
+
+    Initialises logging.
+
+    If an experiment has an expid, then pre-loads the Autosubmit configuration,
+    and uses it to set the last command used in the ``as_misc.yml`` file.
+
+    The sub-commands ``expid`` and ``upgrade`` check if the YAML data loaded is
+    empty. If so, this function crashes warning the users to run ``autosubmit upgrade``.
+
+    :param opts: Autosubmit options.
+    """
+
+    if hasattr(opts, "expid"):
+        expid = opts.expid
+        as_conf = AutosubmitConfig(expid)
+        as_conf.reload(force_load=True)
+
+        if command not in ["expid", "upgrade"] and len(as_conf.experiment_data) == 0:
+            raise AutosubmitCritical(
+                f"Experiment {expid} contains no YAML data.\nUpgrade it to run with Autosubmit 4"
+                f'with the command: "autosubmit upgrade {expid}"',
+                7012,
+            )
+
+        # Set the last command used. This is important as some sub-commands like ``run``, or
+        # ``recovery`` check it and may fail if the last command (state) is not what is expected.
+        as_conf.set_last_as_command(command)
+
+
 def cli_function(
     *,
     args_parser: Callable[[], ArgumentParser],
@@ -337,10 +369,12 @@ def cli_function(
 
             # The sub-command parser knows its own name ("clean", "run", ...),
             # but the actual CLI command is "autosubmit <sub-command>".
+            subcommand = parser.prog
             parser.prog = f"autosubmit {parser.prog}"
 
             expid_mode = get_expid_mode(options_type)
 
+            # Add arguments that are common to all Autosubmit sub-commands.
             _add_common_arguments(
                 parser,
                 expid_mode=expid_mode,
@@ -348,13 +382,14 @@ def cli_function(
 
             opts = parser.parse_args(args, namespace=options_type())
 
+            # Validate command-line arguments.
             if validators is not None:
                 validators_list = [validators] if callable(validators) else validators
                 for validator in validators_list:
                     validator(opts)
 
+            # Run the command with a profiler if requested.
             profiler: "Profiler | None" = None
-
             if opts.profile:
                 from autosubmit.profiler.profiler import Profiler
 
@@ -370,6 +405,8 @@ def cli_function(
                 )
                 profiler.start()
                 profiler.iteration_checkpoint(0, 0)
+
+            _pre_initialise_command(subcommand, opts)
 
             try:
                 return_value = func(opts, **kwargs)

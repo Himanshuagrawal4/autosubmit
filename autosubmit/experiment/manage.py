@@ -15,46 +15,30 @@
 # You should have received a copy of the GNU General Public License
 # along with Autosubmit.  If not, see <http://www.gnu.org/licenses/>.
 
-"""Module containing functions to manage autosubmit's experiments."""
+"""Code to manage Autosubmit experiments."""
 
 import os
-import pwd
-import string
 import subprocess
 from contextlib import suppress
 from pathlib import Path
 from shutil import rmtree
-from typing import TYPE_CHECKING
 
 from autosubmit.config.basicconfig import BasicConfig
-from autosubmit.config.configcommon import AutosubmitConfig, load_parameters
+from autosubmit.config.configcommon import AutosubmitConfig
 from autosubmit.database import db_common
 from autosubmit.experiment.detail_updater import ExperimentDetails
+from autosubmit.experiment.utils import check_ownership, next_experiment_id
 from autosubmit.git.autosubmit_git import clone_repository
 from autosubmit.helpers.processes import process_id
 from autosubmit.helpers.utils import user_yes_no_query
 from autosubmit.log.log import AutosubmitCritical, AutosubmitError, Log
 
-if TYPE_CHECKING:
-    from autosubmit.job.job_list import JobList
-
 __all__ = [
-    "base36decode",
-    "base36encode",
-    "check_ownership",
     "clean",
-    "copy_code",
     "copy_experiment",
-    "create_required_folders",
     "delete_experiment",
-    "experiment_exists",
-    "is_valid_experiment_id",
     "new_experiment",
-    "next_experiment_id",
-    "print_job_details",
 ]
-
-Log.get_logger("Autosubmit")
 
 
 def new_experiment(
@@ -338,137 +322,6 @@ def copy_experiment(
         ) from e
 
 
-def next_experiment_id(current_id: str) -> str:
-    """Get next experiment identifier.
-
-    :param current_id: previous experiment identifier
-    :return: new experiment identifier
-    """
-    if not is_valid_experiment_id(current_id):
-        return ""
-    # Convert the name to base 36 in number add 1 and then encode it
-    next_id = base36encode(base36decode(current_id) + 1)
-    return next_id if is_valid_experiment_id(next_id) else ""
-
-
-def is_valid_experiment_id(expid: str) -> bool:
-    """Checks if it is a valid experiment identifier.
-
-    :param expid: The experiment identifier.
-    :return: Whether the experiment identifier is valid.
-    """
-    expid = expid.lower()
-    return len(expid) >= 4 and expid.isalnum()
-
-
-def experiment_exists(expid: str) -> bool:
-    """Checks if an experiment exists.
-
-    :param expid: The experiment identifier.
-    """
-    expected_expid_path = Path(BasicConfig.LOCAL_ROOT_DIR, expid)
-    return expected_expid_path.exists() and expected_expid_path.is_dir()
-
-
-def base36encode(
-    number: int, alphabet: str = string.digits + string.ascii_lowercase
-) -> str:
-    """Convert a positive integer to a base36 string.
-
-    :param number:Number to convert
-    :param alphabet: Set of characters to use
-    :return: Number's base36 string value
-    """
-    if not isinstance(number, int):
-        raise TypeError("number must be an integer")
-
-    # Special case for zero
-    if number == 0:
-        return "0"
-
-    base36 = ""
-
-    sign = ""
-    if number < 0:
-        sign = "-"
-        number = -number
-
-    while number > 0:
-        number, i = divmod(number, len(alphabet))
-        # noinspection PyAugmentAssignment
-        base36 = alphabet[i] + base36
-
-    return sign + base36.rjust(4, "0")
-
-
-def base36decode(number: str) -> int:
-    """Convert a base36 string to a positive integer.
-
-    :param number: base36 string to convert
-    :return: number's integer value
-    """
-    return int(number, 36)
-
-
-def create_required_folders(exp_id: str, exp_folder: Path) -> None:
-    """Create the minimum set of required folders for an Autosubmit experiment.
-
-    The newly created folders will be relative to the given experiment folder.
-
-    Each new folder with has the same permission, ``755`` (important if you are
-    expecting something else, e.g., umask).
-
-    :param exp_id: Experiment identifier
-    :param exp_folder: Experiment folder
-    :raises IOError: If there are errors creating the new experiment folders (permission, not found, etc.)
-    """
-    dir_mode = 0o755
-
-    exp_folder.mkdir(mode=dir_mode)
-
-    required_dirs = [
-        "conf",
-        "db",
-        "tmp",
-        "tmp/ASLOGS",
-        f"tmp/LOG_{exp_id}",
-        "plot",
-        "status",
-    ]
-    for required_dir in required_dirs:
-        Path(exp_folder / required_dir).mkdir(mode=dir_mode, exist_ok=True)
-
-
-def check_ownership(expid: str, raise_error=False) -> tuple[bool, bool, str | None]:
-    """Check if the user owns and if it is eadmin.
-
-    :return: The owner, eadmin, and current_owner
-    """
-    current_owner = None
-    eadmin = False
-    owner = False
-    current_user_id = os.getuid()
-    # TODO: to be improved in #944
-    admin_user = "eadmin"
-    try:
-        eadmin = current_user_id == pwd.getpwnam(admin_user).pw_uid
-    except Exception as e:
-        Log.info(f"Autosubmit admin user: {admin_user} is not set: {str(e)}")
-    current_owner_id = Path(BasicConfig.LOCAL_ROOT_DIR, expid).stat().st_uid
-    try:
-        current_owner = pwd.getpwuid(current_owner_id).pw_name
-    except (TypeError, KeyError) as e:
-        Log.warning(
-            f"Current owner of experiment {expid} could not be retrieved. "
-            f"The owner is no longer in the system database: {str(e)}"
-        )
-    if current_owner_id == current_user_id:
-        owner = True
-    elif raise_error:
-        raise AutosubmitCritical(f"You do not own the experiment {expid}.", 7012)
-    return owner, eadmin, current_owner
-
-
 def clean(expid: str, project: bool, plot: bool, stats: bool) -> bool:
     """Clean the experiment directory to save storage space.
 
@@ -522,7 +375,9 @@ def clean(expid: str, project: bool, plot: bool, stats: bool) -> bool:
     return True
 
 
-def copy_code(as_conf: AutosubmitConfig, expid: str, project_type: str, force: bool) -> bool:
+def copy_code(
+    as_conf: AutosubmitConfig, expid: str, project_type: str, force: bool
+) -> bool:
     """Method to copy code from experiment repository to project directory.
 
     :param as_conf: experiment configuration class
@@ -539,7 +394,9 @@ def copy_code(as_conf: AutosubmitConfig, expid: str, project_type: str, force: b
     project_destination = as_conf.get_project_destination()
     if project_destination is None or len(project_destination) == 0:
         if project_type.lower() != "none":
-            raise AutosubmitCritical("Autosubmit couldn't identify the project destination.", 7014)
+            raise AutosubmitCritical(
+                "Autosubmit couldn't identify the project destination.", 7014
+            )
 
     if project_type == "git":
         return clone_repository(as_conf, force)
@@ -547,7 +404,8 @@ def copy_code(as_conf: AutosubmitConfig, expid: str, project_type: str, force: b
         svn_project_url = as_conf.get_svn_project_url()
         svn_project_revision = as_conf.get_svn_project_revision()
         local_proj_dir = os.path.join(
-            BasicConfig.LOCAL_ROOT_DIR, expid, BasicConfig.LOCAL_PROJ_DIR)
+            BasicConfig.LOCAL_ROOT_DIR, expid, BasicConfig.LOCAL_PROJ_DIR
+        )
         if os.path.exists(local_proj_dir):
             Log.info(f"Using project folder: {local_proj_dir}")
             if not force:
@@ -557,19 +415,29 @@ def copy_code(as_conf: AutosubmitConfig, expid: str, project_type: str, force: b
                 rmtree(local_proj_dir, ignore_errors=True)
         try:
             os.mkdir(local_proj_dir)
-        except BaseException as e:
-            raise AutosubmitCritical(f"Project path:{local_proj_dir} can't be created. Revise that the path"
-                                     f" is the correct one.", 7014, str(e))
+        except Exception as e:
+            raise AutosubmitCritical(
+                f"Project path:{local_proj_dir} can't be created. Revise that the path"
+                f" is the correct one.",
+                7014,
+                str(e),
+            )
 
         Log.debug(f"The project folder {local_proj_dir} has been created.")
-        Log.info(f"Checking out revision {svn_project_revision + ' ' + svn_project_url} into {local_proj_dir}")
+        Log.info(
+            f"Checking out revision {svn_project_revision + ' ' + svn_project_url} into {local_proj_dir}"
+        )
         try:
-            cmd = (f"cd {local_proj_dir}; svn --force-interactive checkout -r {svn_project_revision} "
-                   f"{svn_project_url} {project_destination}")
+            cmd = (
+                f"cd {local_proj_dir}; svn --force-interactive checkout -r {svn_project_revision} "
+                f"{svn_project_url} {project_destination}"
+            )
             svn_user = as_conf.experiment_data.get("CUSTOM_CONFIG", "").get("USER")
             if svn_user is not None:
                 cmd += f" --username {svn_user}"
-            svn_password = as_conf.experiment_data.get("CUSTOM_CONFIG", "").get("PASSWORD")
+            svn_password = as_conf.experiment_data.get("CUSTOM_CONFIG", "").get(
+                "PASSWORD"
+            )
             if svn_password is not None:
                 cmd += f" --password {svn_password}"
             output = subprocess.check_output(cmd, shell=True)
@@ -578,35 +446,54 @@ def copy_code(as_conf: AutosubmitConfig, expid: str, project_type: str, force: b
                 rmtree(local_proj_dir, ignore_errors=True)
             except Exception:
                 pass
-            raise AutosubmitCritical(f"Can not check out revision {svn_project_revision} {svn_project_url} "
-                                     f"into {local_proj_dir}", 7062)
+            raise AutosubmitCritical(
+                f"Can not check out revision {svn_project_revision} {svn_project_url} "
+                f"into {local_proj_dir}",
+                7062,
+            )
         Log.debug(f"{output}")
         Log.debug(f"The project folder {local_proj_dir} has been created.")
-        Log.info(f"Checking out revision {svn_project_revision + ' ' + svn_project_url} into {local_proj_dir}")
+        Log.info(
+            f"Checking out revision {svn_project_revision + ' ' + svn_project_url} into {local_proj_dir}"
+        )
         try:
-            output = subprocess.check_output("cd " + local_proj_dir + "; svn --force-interactive checkout -r " +
-                                             svn_project_revision + " " + svn_project_url + " " +
-                                             project_destination, shell=True)
+            output = subprocess.check_output(
+                "cd "
+                + local_proj_dir
+                + "; svn --force-interactive checkout -r "
+                + svn_project_revision
+                + " "
+                + svn_project_url
+                + " "
+                + project_destination,
+                shell=True,
+            )
         except subprocess.CalledProcessError:
             try:
                 rmtree(local_proj_dir, ignore_errors=True)
             except Exception:
                 pass
-            raise AutosubmitCritical(f"Can not check out revision {svn_project_revision} {svn_project_url} "
-                                     f"into {local_proj_dir}", 7062)
+            raise AutosubmitCritical(
+                f"Can not check out revision {svn_project_revision} {svn_project_url} "
+                f"into {local_proj_dir}",
+                7062,
+            )
         Log.debug(f"{output}")
     elif project_type == "local":
         local_project: str = as_conf.get_local_project_path()
         if not local_project:
             raise AutosubmitCritical(
-                "Empty project path! Please change this parameter to a valid one.", 7014)
+                "Empty project path! Please change this parameter to a valid one.", 7014
+            )
         # check if local_project_path is a valid path
         local_project_path: Path = Path(local_project)
         if not local_project_path.is_dir():
-            msg = f'Local project path is not a valid path and/or it does not exist: {str(local_project_path)}'
+            msg = f"Local project path is not a valid path and/or it does not exist: {str(local_project_path)}"
             raise AutosubmitCritical(msg, 7014)
 
-        local_proj_dir_path: Path = Path(BasicConfig.LOCAL_ROOT_DIR, expid, BasicConfig.LOCAL_PROJ_DIR)
+        local_proj_dir_path: Path = Path(
+            BasicConfig.LOCAL_ROOT_DIR, expid, BasicConfig.LOCAL_PROJ_DIR
+        )
         project_destination = local_proj_dir_path / project_destination
 
         # TODO: Move to a new package/file once we simplify ``autosubmit.py``.
@@ -614,13 +501,17 @@ def copy_code(as_conf: AutosubmitConfig, expid: str, project_type: str, force: b
             try:
                 # TODO: Do it in pure-python?
                 Log.info(f"Copying {str(from_)} into {str(to)}")
-                cmd_output = subprocess.check_output(f"cp -R {str(from_)}/* {str(to)}/", shell=True)
+                cmd_output = subprocess.check_output(
+                    f"cp -R {str(from_)}/* {str(to)}/", shell=True
+                )
                 Log.debug(str(cmd_output))
             except subprocess.CalledProcessError:
                 with suppress(Exception):
-                    Log.debug(f'Deleting {str(to.parent)}')
+                    Log.debug(f"Deleting {str(to.parent)}")
                     rmtree(to.parent)
-                raise AutosubmitCritical(f"Cannot copy {str(from_)} into {str(to.parent)}. Exiting...", 7063)
+                raise AutosubmitCritical(
+                    f"Cannot copy {str(from_)} into {str(to.parent)}. Exiting...", 7063
+                )
 
         if not local_proj_dir_path.exists():
             Path(local_proj_dir_path).mkdir(parents=True)
@@ -641,24 +532,15 @@ def copy_code(as_conf: AutosubmitConfig, expid: str, project_type: str, force: b
                     cmd = f"rsync -ach --info=progress2 {str(local_project_path)}/* {str(project_destination)}"
                     subprocess.call([cmd], shell=True)
                 except (OSError, subprocess.CalledProcessError):
-                    raise AutosubmitCritical(f"Cannot rsync {str(local_project_path)} into "
-                                             f"{str(project_destination.parent)}. Exiting...", 7063)
+                    raise AutosubmitCritical(
+                        f"Cannot rsync {str(local_project_path)} into "
+                        f"{str(project_destination.parent)}. Exiting...",
+                        7063,
+                    )
             else:
                 # Previously we did not inform users when nothing was copied.
-                Log.info("Local project destination already exists, will not sync project files.")
+                Log.info(
+                    "Local project destination already exists, will not sync project files."
+                )
 
     return True
-
-
-def print_job_details(job_list: "JobList") -> None:
-    """Log job details.
-
-    :param job_list: The job list object.
-    """
-    current_length = len(job_list.graph.nodes())
-    if current_length > 1000:
-        Log.warning("-d option: Experiment has too many jobs to be printed in the terminal. "
-            f"Maximum job quantity is 1000, your experiment has {str(current_length)} jobs.")
-    else:
-        Log.info(job_list.print_with_status())
-        Log.status(job_list.print_with_status(nocolor=True))

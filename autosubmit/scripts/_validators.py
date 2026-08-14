@@ -20,7 +20,7 @@
 from collections.abc import Callable
 from sys import exit
 
-from autosubmit.experiment.experiment_common import (
+from autosubmit.experiment.utils import (
     check_ownership,
     experiment_exists,
     is_valid_experiment_id,
@@ -59,6 +59,6 @@ def validate_expid(opts: ExpidOptions) -> None:
         exit(1)
 
     try:
-        check_ownership(expid, raise_error=True)
+        check_ownership(expid)
     except AutosubmitCritical as e:
         Log.error(f"The experiment {expid} is owned by a different user: {e}")
