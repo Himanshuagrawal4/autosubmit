@@ -57,15 +57,15 @@ __all__ = [
     "validate_required_files",
 ]
 
-Validator = Callable[[OptionsT], None]
+Validator = Callable[[str, OptionsT], None]
 """Type for a validator function."""
 
 
-def validate_required_files(command: str, opts: ExpidOptions) -> None:
+def validate_required_files(command: str, opts: OptionsT) -> None:
     """Validate the system contains the required files for Autosubmit to function.
 
     :param command: The Autosubmit sub-command name.
-    :param opts: The object with options containing the experiment identifier.
+    :param opts: The object with options.
     """
     if command != "configure" and not BasicConfig.CONFIG_FILE_FOUND:
         Log.error(
@@ -101,20 +101,41 @@ def validate_required_files(command: str, opts: ExpidOptions) -> None:
         exit(1)
 
 
-def validate_host_prohibited_commands(command: str, opts: ExpidOptions) -> None:
+def _get_host_restrictions(restrictions: str | dict, command: str) -> list[str]:
+    """Return host restrictions for a command.
+
+    Legacy configurations use an empty string when no restrictions are
+    configured. Treat that as no restrictions.
+
+    >>> _get_host_restrictions("", "clean")
+    []
+    >>> _get_host_restrictions({}, "clean")
+    []
+    >>> _get_host_restrictions({"clean": ["ranma", "all"]}, "clean")
+    ['ranma', 'all']
+    >>> _get_host_restrictions({"run": ["ranma"]}, "clean")
+    []
+    """
+    if not isinstance(restrictions, dict):
+        return []
+
+    return restrictions.get(command, [])
+
+
+def validate_host_prohibited_commands(command: str, opts: OptionsT) -> None:
     """Validate that a command is not prohibited on the current host.
 
     .. deprecated::
         Kept for backward compatibility. Will be removed in the next major release.
 
     :param command: The Autosubmit sub-command name.
-    :param opts: The object with options containing the experiment identifier.
+    :param opts: The object with options.
     """
     fqdn = platform.node()
     host = fqdn.split(".", 1)[0].split(",", 1)[0]
 
-    denied_hosts = BasicConfig.DENIED_HOSTS.get(command, ())
-    allowed_hosts = BasicConfig.ALLOWED_HOSTS.get(command, ())
+    denied_hosts = _get_host_restrictions(BasicConfig.DENIED_HOSTS, command)
+    allowed_hosts = _get_host_restrictions(BasicConfig.ALLOWED_HOSTS, command)
 
     host_denied = "all" in denied_hosts or host in denied_hosts or fqdn in denied_hosts
     host_not_allowed = (
@@ -162,7 +183,11 @@ def validate_expid(command: str, opts: ExpidOptions) -> None:
     :param command: The Autosubmit sub-command name.
     :param opts: The object with options containing the experiment identifier.
     """
-    expids = split(r"[,\s]+", opts.expid.strip())
+    expid = opts.expid
+    if expid is None:
+        return
+
+    expids = split(r"[,\s]+", expid.strip())
 
     if not opts.accepts_multiple_expids and len(expids) > 1:
         Log.error(f"The command '{command}' does not accept multiple experiment IDs.")

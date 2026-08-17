@@ -19,7 +19,7 @@ from contextlib import suppress
 from importlib.resources import files as read_files
 from pathlib import Path
 from time import sleep
-from typing import TYPE_CHECKING, Union, cast
+from typing import TYPE_CHECKING, Union
 
 from portalocker import Lock
 from portalocker.exceptions import BaseLockException
@@ -601,82 +601,6 @@ class Autosubmit:
 
         elif args.command == 'cat-log':
             return Autosubmit.cat_log(args.ID, args.file, args.mode, args.inspect)
-
-    @staticmethod
-    def _check_folders(expid, as_conf):
-        exp_folder = as_conf.experiment_data.get("ROOTDIR", None)
-        if exp_folder and Path(exp_folder).exists():
-            # Create directories
-            exp_folder_path = Path(exp_folder)
-            (exp_folder_path / "conf").mkdir(parents=True, exist_ok=True)
-            (exp_folder_path / "db").mkdir(parents=True, exist_ok=True)
-            (exp_folder_path / "tmp" / "ASLOGS").mkdir(parents=True, exist_ok=True)
-            (exp_folder_path / "tmp" / f"LOG_{expid}").mkdir(parents=True, exist_ok=True)
-            (exp_folder_path / "plot").mkdir(parents=True, exist_ok=True)
-            (exp_folder_path / "status").mkdir(parents=True, exist_ok=True)
-
-            # Set permissions
-            exp_folder_path.chmod(0o755)
-            (exp_folder_path / "conf").chmod(0o755)
-            (exp_folder_path / "db").chmod(0o755)
-            (exp_folder_path / "tmp").chmod(0o755)
-            (exp_folder_path / "tmp" / "ASLOGS").chmod(0o755)
-            (exp_folder_path / "tmp" / f"LOG_{expid}").chmod(0o755)
-            (exp_folder_path / "plot").chmod(0o775)
-            (exp_folder_path / "status").chmod(0o775)
-
-    @staticmethod
-    def _init_logs(args, console_level='INFO', log_level='DEBUG', expid='None'):
-
-        aslogs_path = None
-        as_conf = None
-        owner = False
-
-        expid_less = ["expid", "describe", "testcase", "install", "-v",
-                      "configure", "unarchive", "cat-log"]
-        if args.command == "stop":
-            if args.all or args.force_all:
-                expid_less.append("stop")
-        global_log_command = ["archive", "upgrade"]
-
-        if (expid != 'None' and expid) and args.command not in expid_less and args.command not in global_log_command:
-            # TODO: include changes into _setup_log_files
-            Autosubmit._setup_log_files(args.command, expids, expid, owner, tmp_path, aslogs_path, exp_path, log_level,
-                                        console_level)
-            if owner:
-                if "update_version" in args:
-                    force_update_version = args.update_version
-                else:
-                    force_update_version = False
-                if args.command not in ["upgrade", "updateversion"]:
-                    if force_update_version:
-                        if as_conf.get_version() != Autosubmit.autosubmit_version:
-                            Log.info(
-                                f"The {expid} experiment {as_conf.get_version()} version is being updated to {Autosubmit.autosubmit_version} for match autosubmit version")
-                            as_conf.set_version(Autosubmit.autosubmit_version)
-                            update_experiment_description_version(expid, version=Autosubmit.autosubmit_version)
-
-                    else:
-                        if as_conf.get_version() is not None and as_conf.get_version() != Autosubmit.autosubmit_version:
-                            raise AutosubmitCritical(f"Current experiment uses ({as_conf.get_version()}) which is not"
-                                                     f" the running Autosubmit version"
-                                                     f"\nPlease, update the experiment version if you wish to continue"
-                                                     f" using AutoSubmit {Autosubmit.autosubmit_version}"
-                                                     f"\nYou can achieve this using the command autosubmit"
-                                                     f" updateversion {expid} "
-                                                     f"\nOr with the -v parameter: autosubmit {args.command} {expid} "
-                                                     f"-v ", 7014)
-        else:
-            if isinstance(expid, list):
-                exp_id = '_'.join(expid)
-            elif expid == 'None' or not expid:
-                exp_id = ""
-            else:
-                exp_id = "_" + expid
-            Log.set_file(os.path.join(BasicConfig.GLOBAL_LOG_DIR,
-                                      args.command + exp_id + '.log'), "out", log_level)
-            Log.set_file(os.path.join(BasicConfig.GLOBAL_LOG_DIR,
-                                      args.command + exp_id + '_err.log'), "err")
 
     @staticmethod
     def generate_as_config(

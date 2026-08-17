@@ -118,32 +118,39 @@ def base36decode(number: str) -> int:
 
 
 def create_required_folders(exp_id: str, exp_folder: Path) -> None:
-    """Create the minimum set of required folders for an Autosubmit experiment.
+    """Create the required folders for an Autosubmit experiment.
 
-    The newly created folders will be relative to the given experiment folder.
+    The plot and status directories are created with group-writable permissions (775),
+    while all other required directories use the default Autosubmit permissions (755).
 
-    Each new folder with has the same permission, ``755`` (important if you are
-    expecting something else, e.g., umask).
+    This allows shared users to write to experiment output directories while keeping
+    the remaining directory structure more restrictive.
 
-    :param exp_id: Experiment identifier
-    :param exp_folder: Experiment folder
-    :raises IOError: If there are errors creating the new experiment folders (permission, not found, etc.)
+    :param exp_id: Experiment identifier.
+    :param exp_folder: Experiment folder.
+    :raises OSError: If a folder cannot be created or its permissions cannot
+        be set.
     """
-    dir_mode = 0o755
+    required_dirs = {
+        "conf": 0o755,
+        "db": 0o755,
+        "tmp": 0o755,
+        "tmp/ASLOGS": 0o755,
+        f"tmp/LOG_{exp_id}": 0o755,
+        "plot": 0o775,
+        "status": 0o775,
+    }
 
-    exp_folder.mkdir(mode=dir_mode)
+    exp_folder.mkdir(
+        mode=0o755,
+        parents=False,
+        exist_ok=True,
+    )
 
-    required_dirs = [
-        "conf",
-        "db",
-        "tmp",
-        "tmp/ASLOGS",
-        f"tmp/LOG_{exp_id}",
-        "plot",
-        "status",
-    ]
-    for required_dir in required_dirs:
-        Path(exp_folder / required_dir).mkdir(mode=dir_mode, exist_ok=True)
+    for directory, mode in required_dirs.items():
+        path = exp_folder / directory
+        path.mkdir(mode=mode, parents=True, exist_ok=True)
+        path.chmod(mode)
 
 
 def get_experiment_owner(expid: str) -> tuple[str | None, int, bool, bool]:
@@ -205,8 +212,10 @@ def print_job_details(job_list: "JobList") -> None:
     """
     current_length = len(job_list.graph.nodes())
     if current_length > 1000:
-        Log.warning("-d option: Experiment has too many jobs to be printed in the terminal. "
-            f"Maximum job quantity is 1000, your experiment has {str(current_length)} jobs.")
+        Log.warning(
+            "-d option: Experiment has too many jobs to be printed in the terminal. "
+            f"Maximum job quantity is 1000, your experiment has {str(current_length)} jobs."
+        )
     else:
         Log.info(job_list.print_with_status())
         Log.status(job_list.print_with_status(nocolor=True))

@@ -23,14 +23,16 @@ from functools import wraps
 from typing import TYPE_CHECKING
 
 from autosubmit.helpers.version import get_version
+from autosubmit.log import setup_log_files
 from autosubmit.log.log import Log
 from autosubmit.scripts._args import (
     add_common_arguments,
     exit_from_error,
     get_expid_mode,
     normalise_return_value,
-    pre_initialise_command,
+    parse_expids,
 )
+from autosubmit.scripts._initialise import initialise_command
 from autosubmit.scripts._validators import (
     validate_host_prohibited_commands,
     validate_required_files,
@@ -111,19 +113,31 @@ def cli_function(
             opts = parser.parse_args(args, namespace=options_type())
 
             # Validate command-line arguments.
+            # NOTE: Here we insert the basic validators that check that the Autosubmit basic
+            #       files exist, and that only allowed commands are used.
+            validators_list: list[Validator] = [
+                validate_required_files,
+                validate_host_prohibited_commands,
+            ]
+
             if validators is not None:
-                # NOTE: Here we insert the basic validators that check that the Autosubmit basic
-                #       files exist, and that only allowed commands are used.
-                validators_list = [
-                    validate_required_files,
-                    validate_host_prohibited_commands,
-                    *([validators] if callable(validators) else validators),
-                ]
+                validators_list.extend(
+                    [validators] if callable(validators) else validators
+                )
 
-                for validator in validators_list:
-                    validator(opts)
+            for validator in validators_list:
+                validator(subcommand, opts)
 
-            pre_initialise_command(subcommand, opts)
+            expids = parse_expids(getattr(opts, "expid", None))
+
+            setup_log_files(
+                subcommand,
+                expids,
+                log_level="DEBUG",
+            )
+
+            initialise_command(subcommand, opts)
+
             # TODO: Autosubmit._check_folders(expid, as_conf) (we already knows they are the owner!)
 
             # Run the command with a profiler if requested.
@@ -133,12 +147,12 @@ def cli_function(
                 if opts.profile:
                     from autosubmit.profiler.profiler import Profiler
 
-                    expid = getattr(opts, "expid", "no-expid")
+                    profile_expid = getattr(opts, "expid", "no-expid")
                     trace = getattr(opts, "profile_trace", False)
                     max_iterations = getattr(opts, "profile_max_iterations", 0)
 
                     profiler = Profiler(
-                        expid,
+                        profile_expid,
                         trace_enabled=trace,
                         max_checkpoints=max_iterations,
                     )

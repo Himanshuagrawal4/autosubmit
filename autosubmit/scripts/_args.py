@@ -17,19 +17,16 @@
 
 """Argument parsing utilities."""
 
-import locale
 import traceback
 from argparse import ArgumentParser, Namespace, RawDescriptionHelpFormatter
 from contextlib import suppress
 from enum import Enum
 from pathlib import Path
 from re import split
-from sys import exit
 from typing import Any, TypeVar, cast, get_type_hints
 
 from portalocker.exceptions import BaseLockException
 
-from autosubmit.config.configcommon import AutosubmitConfig
 from autosubmit.log.log import AutosubmitCritical, AutosubmitError, Log
 
 __all__ = [
@@ -42,7 +39,7 @@ __all__ = [
     "exit_from_error",
     "get_expid_mode",
     "normalise_return_value",
-    "pre_initialise_command",
+    "parse_expids",
 ]
 
 
@@ -65,7 +62,7 @@ OptionsT = TypeVar("OptionsT", bound=AutosubmitOptions)
 class ExpidOptions(AutosubmitOptions):
     """Options that contain an experiment identifier."""
 
-    expid: str
+    expid: str | None
     """The experiment identifier."""
 
 
@@ -284,64 +281,27 @@ def normalise_return_value(return_value: Any) -> int:
     )
 
 
-def _set_locale() -> None:
-    """Set a UTF-8 locale for consistent terminal and file output.
+def parse_expids(value: str | None) -> list[str]:
+    """Parse a comma- or whitespace-separated experiment ID string.
 
-    Tries common UTF-8 locales and falls back to the ``C`` locale if none
-    are available.
+    Empty or missing values result in an empty list.
+
+    >>> parse_expids(None)
+    []
+    >>> parse_expids("")
+    []
+    >>> parse_expids("a001")
+    ['a001']
+    >>> parse_expids("a001,a002")
+    ['a001', 'a002']
+    >>> parse_expids("a001, a002")
+    ['a001', 'a002']
+    >>> parse_expids("a001 a002")
+    ['a001', 'a002']
+    >>> parse_expids(" a001,  a002  ")
+    ['a001', 'a002']
     """
-    for locale_name in ("C.UTF-8", "C.utf8", "en_GB", "es_ES"):
-        with suppress(locale.Error):
-            locale.setlocale(locale.LC_ALL, locale_name)
-            break
-    else:
-        Log.info("UTF-8 locale not found, using 'C' as fallback.")
-        locale.setlocale(locale.LC_ALL, "C")
+    if not value:
+        return []
 
-
-def pre_initialise_command(command: str, opts: AutosubmitOptions) -> None:
-    """Autosubmit sub-command pre-initialisation.
-
-    It is assumed this code is running after the validators. This is important
-    as assumptions include that the user running the command is an owner, that
-    the experiment IDs are valid, etc.
-
-    This function will:
-
-    * initialise logging;
-    * if an experiment has an expid, then pre-loads the Autosubmit configuration,
-      and uses it to set the last command used in the ``as_misc.yml`` file.
-    * the sub-commands ``expid`` and ``upgrade`` check if the YAML data loaded is
-      empty. If so, this function crashes warning the users to run ``autosubmit upgrade``.
-
-    :param command: The Autosubmit sub-command name.
-    :param opts: Autosubmit options.
-    """
-
-    if hasattr(opts, "expid"):
-        expids = split(r"[,\s]+", opts.expid.strip())
-        if not expids:
-            # Shouldn't happen but being defensive won't hurt here...
-            raise ValueError("Error parsing expids from the command-line arguments!")
-
-        for expid in expids:
-            as_conf = AutosubmitConfig(expid)
-            as_conf.reload(force_load=True)
-
-            if (
-                command not in ["expid", "upgrade"]
-                and len(as_conf.experiment_data) == 0
-            ):
-                Log.error(
-                    f"Experiment {expid} contains no YAML data.\nUpgrade it to run with Autosubmit 4"
-                    f'with the command: "autosubmit upgrade {expid}"'
-                )
-                exit(1)
-
-            if
-
-            # Set the last command used. This is important as some sub-commands like ``run``, or
-            # ``recovery`` check it and may fail if the last command (state) is not what is expected.
-            as_conf.set_last_as_command(command)
-
-    _set_locale()
+    return split(r"[,\s]+", value.strip())

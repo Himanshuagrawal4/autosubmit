@@ -40,6 +40,7 @@ from autosubmit.workflow.manage import stop
 class StopOptions(ExpidOptions):
     """Options for the stop command."""
 
+    expid: str | None
     project: bool
     plot: bool
     stats: bool
