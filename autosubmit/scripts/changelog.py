@@ -26,9 +26,9 @@ from pathlib import Path
 from autosubmit.log.log import Log
 from autosubmit.scripts._args import (
     AutosubmitOptions,
-    cli_function,
     create_argparse_parser,
 )
+from autosubmit.scripts._cli_function import cli_function
 
 
 class ChangelogOptions(AutosubmitOptions):

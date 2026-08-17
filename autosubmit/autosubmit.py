@@ -65,11 +65,9 @@ from autosubmit.platforms.platform import Platform
 from autosubmit.utils import (
     as_conf_default_values,
 )
-from experiment.utils import get_experiment_owner
 
 if TYPE_CHECKING:
     from rocrate.rocrate import ROCrate
-
 
 
 class Autosubmit:
@@ -77,7 +75,6 @@ class Autosubmit:
     @staticmethod
     def parse_args() -> tuple[int, argparse.Namespace | None]:
         try:
-
             # Run
             subparser = subparsers.add_parser(
                 'run', description="runs specified experiment")
@@ -501,20 +498,6 @@ class Autosubmit:
             subparser.add_argument('ID', metavar='ID',
                                    help='An ID of a Workflow (eg a000) or a Job (eg a000_20220401_fc0_1_1_APPLICATION).')
 
-            args, unknown = parser.parse_known_args()
-            if args.version:
-                Log.info(Autosubmit.autosubmit_version)
-                return 0, None
-            elif unknown or args.command is None:
-                parser.print_help()
-                return 1, None
-
-            return 0, args
-        except SystemExit:
-            return 1, None
-        except BaseException as e:
-            raise AutosubmitCritical(f"Incorrect arguments for this command: {str(e)}", 7011)
-
     @staticmethod
     def run_command(args: argparse.Namespace):
         expid = "None"
@@ -648,29 +631,6 @@ class Autosubmit:
         aslogs_path = None
         as_conf = None
         owner = False
-        if args.command != "configure":
-            if not BasicConfig.CONFIG_FILE_FOUND:
-                raise AutosubmitCritical(
-                    'No configuration file(autosubmitrc) found in this filesystem. Please run "autosubmit configure" first.',
-                    7006)
-            if args.command != "install":
-                # Only check for database file if database backend is set to sqlite
-                if BasicConfig.DATABASE_BACKEND == 'sqlite':
-                    if not os.path.exists(BasicConfig.DB_PATH):
-                        raise AutosubmitCritical(
-                            'Experiments database not found in this filesystem. Please run "autosubmit install" first.',
-                            7072)
-                    else:
-                        permissions = os.access(BasicConfig.DB_PATH, os.R_OK)  # Check for read access
-                        if not permissions:
-                            raise AutosubmitCritical(
-                                f'Experiments database {BasicConfig.DB_PATH} not readable. Please check permissions.'
-                                , 7007)
-                        permissions = os.access(BasicConfig.DB_PATH, os.W_OK)  # Check for write access
-                        if not permissions:
-                            raise AutosubmitCritical(
-                                f'Experiments database {BasicConfig.DB_PATH} not writable. Please check permissions.'
-                                , 7007)
 
         expid_less = ["expid", "describe", "testcase", "install", "-v",
                       "configure", "unarchive", "cat-log"]
@@ -678,63 +638,8 @@ class Autosubmit:
             if args.all or args.force_all:
                 expid_less.append("stop")
         global_log_command = ["archive", "upgrade"]
-        import platform
-        fullhost = platform.node()
-        if "." in fullhost:
-            host = fullhost.split(".")[0]
-        elif "," in fullhost:
-            host = fullhost.split(",")[0]
-        else:
-            host = fullhost
-
-        # Obsolete host-command restrictions, kept for compatibility.
-        # Used to prevent execution of specific commands on specific hosts in shared-filesystem deployments.
-        forbidden = BasicConfig.DENIED_HOSTS
-        authorized = BasicConfig.ALLOWED_HOSTS
-        message = f"Command: {args.command.upper()} is not allowed to run in host: {host}.\n"
-        message += "List of permissions as follows:Command | hosts \nAllowed hosts\n"
-        for command in authorized:
-            message += f"   {command}:{authorized[command]} \n"
-        message += "Denied hosts\n"
-        for command in forbidden:
-            message += f"   {command}:{forbidden[command]} \n"
-        message += f"[Command: autosubmit {args.command.upper()}] is not allowed to run in [host: {host}]."
-        if args.command in BasicConfig.DENIED_HOSTS:
-            if 'all' in BasicConfig.DENIED_HOSTS[args.command] or host in BasicConfig.DENIED_HOSTS[
-                args.command] or fullhost in BasicConfig.DENIED_HOSTS[args.command]:
-                raise AutosubmitCritical(message, 7071)
-        if args.command in BasicConfig.ALLOWED_HOSTS:
-            if 'all' not in BasicConfig.ALLOWED_HOSTS[args.command] and not (
-                    host in BasicConfig.ALLOWED_HOSTS[args.command] or fullhost in BasicConfig.ALLOWED_HOSTS[
-                args.command]):
-                raise AutosubmitCritical(message, 7071)
 
         if (expid != 'None' and expid) and args.command not in expid_less and args.command not in global_log_command:
-            if isinstance(expid, list):
-                expids = cast(list[str], expid)
-            elif "," in expid:
-                expids = expid.split(",")
-            else:
-                expids = expid.split(" ")
-            expids = [x.strip() for x in expids]
-
-            for expid in expids:
-                exp_path = os.path.join(BasicConfig.LOCAL_ROOT_DIR, expid)
-                tmp_path = os.path.join(exp_path, BasicConfig.LOCAL_TMP_DIR)
-                aslogs_path = os.path.join(tmp_path, BasicConfig.LOCAL_ASLOG_DIR)
-                if not os.path.exists(exp_path):
-                    if BasicConfig.DATABASE_BACKEND == 'sqlite':
-                        raise AutosubmitCritical("Experiment does not exist", 7012)
-                    else:
-                        # TODO: This needs #1352 issue, to have the workflow configuration fully
-                        #       loaded from version control -- we have that ``main.yml`` in ClimateDT
-                        #       and other quirks to fix... we should document for now so users are
-                        #       at least aware of this. But replicating ``autosubmit expid`` here is
-                        #       as good as we can do for now.
-                        create_required_folders(expid, Path(exp_path))
-
-            # BRUNO: already moved.
-
             # TODO: include changes into _setup_log_files
             Autosubmit._setup_log_files(args.command, expids, expid, owner, tmp_path, aslogs_path, exp_path, log_level,
                                         console_level)
@@ -772,25 +677,6 @@ class Autosubmit:
                                       args.command + exp_id + '.log'), "out", log_level)
             Log.set_file(os.path.join(BasicConfig.GLOBAL_LOG_DIR,
                                       args.command + exp_id + '_err.log'), "err")
-        # Enforce LANG=UTF-8
-        try:
-            try:
-                locale.setlocale(locale.LC_ALL, 'C.UTF-8')
-            except Exception:
-                try:
-                    locale.setlocale(locale.LC_ALL, 'C.utf8')
-                except Exception:
-                    try:
-                        locale.setlocale(locale.LC_ALL, 'en_GB')
-                    except Exception:
-                        locale.setlocale(locale.LC_ALL, 'es_ES')
-        except Exception:
-            Log.info("Locale C.utf8 is not found, using 'C' as fallback")
-            locale.setlocale(locale.LC_ALL, 'C')
-
-        Log.info(f"Autosubmit is running with {Autosubmit.autosubmit_version}")
-        if owner:
-            Autosubmit._check_folders(expid, as_conf)
 
     @staticmethod
     def generate_as_config(

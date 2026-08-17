@@ -17,32 +17,32 @@
 
 """Argument parsing utilities."""
 
+import locale
 import traceback
 from argparse import ArgumentParser, Namespace, RawDescriptionHelpFormatter
-from collections.abc import Callable
 from contextlib import suppress
 from enum import Enum
-from functools import wraps
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, TypeVar, cast, get_type_hints
+from re import split
+from sys import exit
+from typing import Any, TypeVar, cast, get_type_hints
 
 from portalocker.exceptions import BaseLockException
 
 from autosubmit.config.configcommon import AutosubmitConfig
-from autosubmit.helpers.version import get_version
 from autosubmit.log.log import AutosubmitCritical, AutosubmitError, Log
-
-if TYPE_CHECKING:
-    from autosubmit.profiler.profiler import Profiler
-    from autosubmit.scripts._validators import Validator
 
 __all__ = [
     "AutosubmitOptions",
     "ExpidMode",
     "ExpidOptions",
     "OptionsT",
-    "cli_function",
+    "add_common_arguments",
     "create_argparse_parser",
+    "exit_from_error",
+    "get_expid_mode",
+    "normalise_return_value",
+    "pre_initialise_command",
 ]
 
 
@@ -53,6 +53,9 @@ class AutosubmitOptions(Namespace):
     """Whether to update the experiment version on disk or database."""
     profile: bool
     """Whether to profile the command execution."""
+    # These are not passed via the command line.
+    accepts_multiple_expids = False
+    """Whether or not the sub-command accepts multiple expids. Default is no."""
 
 
 OptionsT = TypeVar("OptionsT", bound=AutosubmitOptions)
@@ -113,7 +116,7 @@ def get_expid_mode(
     raise TypeError(f"{options_type.__name__}.expid must be str or str | None")
 
 
-def _add_common_arguments(
+def add_common_arguments(
     parser: ArgumentParser,
     *,
     expid_mode: ExpidMode,
@@ -200,7 +203,7 @@ def _delete_lock_file(
         Path(base_path, lock_file).unlink(missing_ok=True)
 
 
-def _exit_from_error(e: BaseException) -> int:
+def exit_from_error(e: BaseException) -> int:
     """Called by ``Autosubmit`` when an exception is raised during a command execution.
 
     Prints the exception in ``CRITICAL`` if it is an ``AutosubmitCritical`` or an
@@ -250,7 +253,7 @@ def _exit_from_error(e: BaseException) -> int:
     return err_code
 
 
-def _normalise_return_value(return_value: Any) -> int:
+def normalise_return_value(return_value: Any) -> int:
     """Convert a sub-command return value to a process exit code.
 
     ``None`` and ``True`` indicate success.
@@ -281,147 +284,64 @@ def _normalise_return_value(return_value: Any) -> int:
     )
 
 
-def _pre_initialise_command(command: str, opts: AutosubmitOptions) -> None:
+def _set_locale() -> None:
+    """Set a UTF-8 locale for consistent terminal and file output.
+
+    Tries common UTF-8 locales and falls back to the ``C`` locale if none
+    are available.
+    """
+    for locale_name in ("C.UTF-8", "C.utf8", "en_GB", "es_ES"):
+        with suppress(locale.Error):
+            locale.setlocale(locale.LC_ALL, locale_name)
+            break
+    else:
+        Log.info("UTF-8 locale not found, using 'C' as fallback.")
+        locale.setlocale(locale.LC_ALL, "C")
+
+
+def pre_initialise_command(command: str, opts: AutosubmitOptions) -> None:
     """Autosubmit sub-command pre-initialisation.
 
-    Initialises logging.
+    It is assumed this code is running after the validators. This is important
+    as assumptions include that the user running the command is an owner, that
+    the experiment IDs are valid, etc.
 
-    If an experiment has an expid, then pre-loads the Autosubmit configuration,
-    and uses it to set the last command used in the ``as_misc.yml`` file.
+    This function will:
 
-    The sub-commands ``expid`` and ``upgrade`` check if the YAML data loaded is
-    empty. If so, this function crashes warning the users to run ``autosubmit upgrade``.
+    * initialise logging;
+    * if an experiment has an expid, then pre-loads the Autosubmit configuration,
+      and uses it to set the last command used in the ``as_misc.yml`` file.
+    * the sub-commands ``expid`` and ``upgrade`` check if the YAML data loaded is
+      empty. If so, this function crashes warning the users to run ``autosubmit upgrade``.
 
+    :param command: The Autosubmit sub-command name.
     :param opts: Autosubmit options.
     """
 
     if hasattr(opts, "expid"):
-        expid = opts.expid
-        as_conf = AutosubmitConfig(expid)
-        as_conf.reload(force_load=True)
+        expids = split(r"[,\s]+", opts.expid.strip())
+        if not expids:
+            # Shouldn't happen but being defensive won't hurt here...
+            raise ValueError("Error parsing expids from the command-line arguments!")
 
-        if command not in ["expid", "upgrade"] and len(as_conf.experiment_data) == 0:
-            raise AutosubmitCritical(
-                f"Experiment {expid} contains no YAML data.\nUpgrade it to run with Autosubmit 4"
-                f'with the command: "autosubmit upgrade {expid}"',
-                7012,
-            )
+        for expid in expids:
+            as_conf = AutosubmitConfig(expid)
+            as_conf.reload(force_load=True)
 
-        # Set the last command used. This is important as some sub-commands like ``run``, or
-        # ``recovery`` check it and may fail if the last command (state) is not what is expected.
-        as_conf.set_last_as_command(command)
-
-
-def cli_function(
-    *,
-    args_parser: Callable[[], ArgumentParser],
-    options_type: type[AutosubmitOptions],
-    validators: "Validator[OptionsT] | list[Validator[OptionsT]] | None" = None,
-) -> Callable:
-    """Decorator for Autosubmit CLI functions.
-
-    The decorator is responsible for:
-
-    * creating the sub-command parser;
-    * adding common arguments such as ``expid``;
-    * parsing command-line arguments;
-    * validating options;
-    * handling command exceptions;
-    * converting command return values into process exit codes.
-
-    :param options_type: The type of the options for the sub-command.
-    :param args_parser: The argparse parser for the sub-command.
-    :param validators: A validation function for the sub-command.
-    :raises ValueError: If ``options_type`` or ``args_parser`` are not provided.
-    """
-    if options_type is None:
-        raise ValueError("options_type must be provided")
-    if args_parser is None:
-        raise ValueError("args_parser must be provided")
-
-    def decorator(func):
-        """Apply the decorator.
-
-        :param func: The function to decorate.
-        """
-
-        @wraps(func)
-        def _cli_function(*args, **kwargs):
-            """Run the decorator.
-
-            Ensures every autosubmit sub-command prints the Autosubmit version used.
-
-            If ``expid`` is ``True``, the sub-command requires an experiment ID, and
-            we check that the argparse arguments do not contain one yet and add the
-            experiment ID to the arguments.
-
-            The function also adds other arguments common to all sub-commands.
-
-            If a validator function is provided, we call it to validate the arguments.
-            The validator function may fail the sub-command with an appropriate error message.
-
-            The ``args_parser`` is used to call the function.
-            """
-            autosubmit_version = get_version()
-            Log.info(f"Autosubmit v{autosubmit_version}")
-
-            parser = args_parser()
-
-            # The sub-command parser knows its own name ("clean", "run", ...),
-            # but the actual CLI command is "autosubmit <sub-command>".
-            subcommand = parser.prog
-            parser.prog = f"autosubmit {parser.prog}"
-
-            expid_mode = get_expid_mode(options_type)
-
-            # Add arguments that are common to all Autosubmit sub-commands.
-            _add_common_arguments(
-                parser,
-                expid_mode=expid_mode,
-            )
-
-            opts = parser.parse_args(args, namespace=options_type())
-
-            # Validate command-line arguments.
-            if validators is not None:
-                validators_list = [validators] if callable(validators) else validators
-                for validator in validators_list:
-                    validator(opts)
-
-            # Run the command with a profiler if requested.
-            profiler: "Profiler | None" = None
-            if opts.profile:
-                from autosubmit.profiler.profiler import Profiler
-
-                expid = opts.expid if hasattr(opts, "expid") else "noexpid"
-                trace = opts.profile_trace if hasattr(opts, "profile_trace") else False
-                profile_max_iterations = (
-                    opts.profile_max_iterations
-                    if hasattr(opts, "profile_max_iterations")
-                    else 0
+            if (
+                command not in ["expid", "upgrade"]
+                and len(as_conf.experiment_data) == 0
+            ):
+                Log.error(
+                    f"Experiment {expid} contains no YAML data.\nUpgrade it to run with Autosubmit 4"
+                    f'with the command: "autosubmit upgrade {expid}"'
                 )
-                profiler = Profiler(
-                    expid, trace_enabled=trace, max_checkpoints=profile_max_iterations
-                )
-                profiler.start()
-                profiler.iteration_checkpoint(0, 0)
+                exit(1)
 
-            _pre_initialise_command(subcommand, opts)
+            if
 
-            try:
-                return_value = func(opts, **kwargs)
-            except KeyboardInterrupt:
-                return 1
-            except Exception as e:  # noqa: BLE001
-                # TODO: We can centralise catching exceptions for command line
-                #       here, and handle --verbose/--debug like in Cylc later.
-                return_value = _exit_from_error(e)
-            finally:
-                if profiler is not None:
-                    profiler.stop()
+            # Set the last command used. This is important as some sub-commands like ``run``, or
+            # ``recovery`` check it and may fail if the last command (state) is not what is expected.
+            as_conf.set_last_as_command(command)
 
-            return _normalise_return_value(return_value)
-
-        return _cli_function
-
-    return decorator
+    _set_locale()

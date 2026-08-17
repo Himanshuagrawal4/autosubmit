@@ -15,50 +15,179 @@
 # You should have received a copy of the GNU General Public License
 # along with Autosubmit.  If not, see <http://www.gnu.org/licenses/>.
 
-"""Validators and code used for validating sub-commands."""
+"""Validators and code used for validating sub-commands.
 
+Validators are functions that receive the command and options used.
+
+Validators validate/check conditions, constraints, system settings, etc.,
+and print useful and meaningful error messages, then exit the command
+execution with a non-zero exit code.
+
+Do not print exception tracebacks here unless that is useful to an
+end user.
+
+Please, be consistent with the other validation code. Print messages
+in a similar format and tone (check punctuation). Use ``warnings``
+to inform users of deprecated usage, and combine that with Sphinx
+docs for developers.
+"""
+
+import os
+import platform
+import warnings
 from collections.abc import Callable
+from pathlib import Path
+from re import split
 from sys import exit
 
+from autosubmit.config.basicconfig import BasicConfig
 from autosubmit.experiment.utils import (
     check_ownership,
+    create_required_folders,
     experiment_exists,
     is_valid_experiment_id,
 )
 from autosubmit.log.log import AutosubmitCritical, Log
 from autosubmit.scripts._args import ExpidOptions, OptionsT
 
-__all__ = ["Validator", "validate_expid"]
+__all__ = [
+    "Validator",
+    "validate_expid",
+    "validate_host_prohibited_commands",
+    "validate_required_files",
+]
 
 Validator = Callable[[OptionsT], None]
 """Type for a validator function."""
 
 
-def validate_expid(opts: ExpidOptions) -> None:
-    """Validate the expid given to an Autosubmit sub-command.
+def validate_required_files(command: str, opts: ExpidOptions) -> None:
+    """Validate the system contains the required files for Autosubmit to function.
 
-    Expects the experiment identifier to:
-
-    * Be valid (i.e. alphanumeric and at least 4 characters long);
-    * Exist on disk and/or database;
-    * Be owned by the current user.
-
-    If any of these conditions are not met, an error message is printed and the
-    program exits with non-zero status.
-
+    :param command: The Autosubmit sub-command name.
     :param opts: The object with options containing the experiment identifier.
     """
-    expid = opts.expid
-
-    if not is_valid_experiment_id(expid):
-        Log.error(f"Invalid experiment id: {expid}")
+    if command != "configure" and not BasicConfig.CONFIG_FILE_FOUND:
+        Log.error(
+            'Autosubmit configuration file "autosubmitrc" not found. '
+            'Please run "autosubmit configure" to create it.'
+        )
         exit(1)
 
-    if not experiment_exists(expid):
-        Log.error(f"Experiment {expid} does not exist")
+    if command == "install" or BasicConfig.DATABASE_BACKEND != "sqlite":
+        return
+
+    db_path = Path(BasicConfig.DB_PATH)
+
+    if not db_path.exists():
+        Log.error(
+            "Experiments database not found. "
+            'Please run "autosubmit install" to create it.'
+        )
         exit(1)
 
-    try:
-        check_ownership(expid)
-    except AutosubmitCritical as e:
-        Log.error(f"The experiment {expid} is owned by a different user: {e}")
+    if not os.access(db_path, os.R_OK):
+        Log.error(
+            f'Experiments database "{db_path}" is not readable. '
+            "Please check the file permissions."
+        )
+        exit(1)
+
+    if not os.access(db_path, os.W_OK):
+        Log.error(
+            f'Experiments database "{db_path}" is not writable. '
+            "Please check the file permissions."
+        )
+        exit(1)
+
+
+def validate_host_prohibited_commands(command: str, opts: ExpidOptions) -> None:
+    """Validate that a command is not prohibited on the current host.
+
+    .. deprecated::
+        Kept for backward compatibility. Will be removed in the next major release.
+
+    :param command: The Autosubmit sub-command name.
+    :param opts: The object with options containing the experiment identifier.
+    """
+    fqdn = platform.node()
+    host = fqdn.split(".", 1)[0].split(",", 1)[0]
+
+    denied_hosts = BasicConfig.DENIED_HOSTS.get(command, ())
+    allowed_hosts = BasicConfig.ALLOWED_HOSTS.get(command, ())
+
+    host_denied = "all" in denied_hosts or host in denied_hosts or fqdn in denied_hosts
+    host_not_allowed = (
+        allowed_hosts
+        and "all" not in allowed_hosts
+        and host not in allowed_hosts
+        and fqdn not in allowed_hosts
+    )
+
+    if not host_denied and not host_not_allowed:
+        return
+
+    if host_denied:
+        Log.error(
+            f"Command '{command}' is not allowed on host '{host}'.\n"
+            "The command is explicitly denied on this host."
+        )
+    else:
+        Log.error(
+            f"Command '{command}' is not allowed on host '{host}'.\n"
+            f"Allowed hosts: {', '.join(allowed_hosts)}."
+        )
+
+    warnings.warn(
+        "Host-based command restrictions are deprecated and will be removed "
+        "in the next major release.",
+        FutureWarning,
+        stacklevel=2,
+    )
+    exit(1)
+
+
+def validate_expid(command: str, opts: ExpidOptions) -> None:
+    """Validate the experiment IDs given to an Autosubmit sub-command.
+
+    Each experiment ID must:
+
+    * be valid (alphanumeric and at least 4 characters long);
+    * exist on disk and/or in the database;
+    * be owned by the current user.
+
+    If any condition is not met, an error message is printed and the command
+    exits with a non-zero status.
+
+    :param command: The Autosubmit sub-command name.
+    :param opts: The object with options containing the experiment identifier.
+    """
+    expids = split(r"[,\s]+", opts.expid.strip())
+
+    if not opts.accepts_multiple_expids and len(expids) > 1:
+        Log.error(f"The command '{command}' does not accept multiple experiment IDs.")
+        exit(1)
+
+    for expid in expids:
+        if not is_valid_experiment_id(expid):
+            Log.error(f"Invalid experiment ID: '{expid}'")
+            exit(1)
+
+        if not experiment_exists(expid):
+            if BasicConfig.DATABASE_BACKEND != "sqlite":
+                # TODO: Non-SQLite experiments may not have their local directory structure yet.
+                #       Create it as a compatibility workaround until experiment configuration can
+                #       be loaded directly from version control. See #1352.
+                create_required_folders(
+                    expid,
+                    Path(BasicConfig.LOCAL_ROOT_DIR, expid),
+                )
+
+            Log.error(f"Experiment '{expid}' was not found.")
+            exit(1)
+
+        try:
+            check_ownership(expid)
+        except AutosubmitCritical as error:
+            Log.error(f"Experiment '{expid}' is owned by a different user: {error}")
+            exit(1)

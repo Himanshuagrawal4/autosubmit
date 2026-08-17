@@ -30,9 +30,9 @@ from argparse import Action, ArgumentParser
 
 from autosubmit.scripts._args import (
     ExpidOptions,
-    cli_function,
     create_argparse_parser,
 )
+from autosubmit.scripts._cli_function import cli_function
 from autosubmit.scripts._validators import validate_expid
 from autosubmit.workflow.manage import stop
 
@@ -44,10 +44,16 @@ class StopOptions(ExpidOptions):
     plot: bool
     stats: bool
 
+    accepts_multiple_expids = True
+
+
 class CancelAction(Action):
     def __call__(self, parser, namespace, values, option_string=None):
         setattr(namespace, self.dest, True)
-        if namespace.filter_status.upper() == "SUBMITTED, QUEUING, RUNNING " or namespace.target.upper() == "FAILED":
+        if (
+            namespace.filter_status.upper() == "SUBMITTED, QUEUING, RUNNING "
+            or namespace.target.upper() == "FAILED"
+        ):
             pass
         else:
             parser.error("-fs and -t can only be used when --cancel is provided")

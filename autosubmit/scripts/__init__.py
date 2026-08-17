@@ -15,4 +15,25 @@
 # You should have received a copy of the GNU General Public License
 # along with Autosubmit.  If not, see <http://www.gnu.org/licenses/>.
 
-"""Autosubmit scripts and entry-points code."""
+"""Autosubmit scripts and entry-points code.
+
+This package contains code for handling command-line parsing.
+There are modules that are marked as package/private with the
+underscore in its name.
+
+You probably should not import from this package in the rest
+of the Autosubmit code. If you are doing so, there is probably
+something wrong with the code design. The only exception is
+testing.
+
+* _args.py: Handles command-line arguments.
+* _entry_points.py: The Python entry-point plug-ins (sub-commands).
+* _terminal.py: Terminal printing, formatting.
+* _validators.py: Handles validation of command-line arguments.
+
+The rest of the files in this package are supposed to be only
+sub-commands (entry-points). Avoid adding extra code, with other
+features -- that code probably must reside in its own package
+to keep consistency and organisation and avoid circular/complicated
+dependencies.
+"""

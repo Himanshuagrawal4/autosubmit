@@ -37,9 +37,9 @@ from argparse import ArgumentParser
 
 from autosubmit.scripts._args import (
     ExpidOptions,
-    cli_function,
     create_argparse_parser,
 )
+from autosubmit.scripts._cli_function import cli_function
 from autosubmit.scripts._validators import validate_expid
 from autosubmit.workflow.manage import create
 
