@@ -17,12 +17,14 @@
 
 """Code to manage Autosubmit experiments."""
 
+import json
 import os
 import subprocess
 import tarfile
 from contextlib import suppress
 from datetime import datetime
 from pathlib import Path
+from re import sub
 from shutil import rmtree
 from time import localtime
 from typing import TYPE_CHECKING
@@ -40,6 +42,7 @@ from autosubmit.helpers.processes import process_id
 from autosubmit.helpers.utils import user_yes_no_query
 from autosubmit.job.job_list import load_job_list
 from autosubmit.log.log import AutosubmitCritical, AutosubmitError, Log
+from autosubmit.platforms.paramiko_submitter import ParamikoSubmitter
 
 if TYPE_CHECKING:
     from rocrate.rocrate import ROCrate
@@ -52,6 +55,7 @@ __all__ = [
     "delete_experiment",
     "new_experiment",
     "provenance",
+    "report",
     "rocrate",
     "unarchive",
 ]
@@ -837,3 +841,171 @@ def provenance(expid: str, create_rocrate: bool = False) -> bool:
         return r is not None
     except Exception as e:
         raise AutosubmitCritical(f"Error creating RO-Crate ZIP file: {str(e)}", 7012)
+
+
+def report(
+    expid: str,
+    template_file_path="",
+    show_all_parameters=False,
+    folder_path="",
+    placeholders=False,
+) -> bool:
+    """Show report for specified experiment.
+
+    :param expid: experiment identifier
+    :param template_file_path: path to template file
+    :param show_all_parameters: show all parameters
+    :param folder_path: path to folder
+    :param placeholders: show placeholders
+    """
+    try:
+        ignore_performance_keys = ["error_message", "warnings_job_data", "considered"]
+        exp_path = os.path.join(BasicConfig.LOCAL_ROOT_DIR, expid)
+        tmp_path = os.path.join(exp_path, BasicConfig.LOCAL_TMP_DIR)
+        if folder_path is not None and len(str(folder_path)) > 0:
+            tmp_path = folder_path
+        # Gather experiment info
+        as_conf = AutosubmitConfig(expid)
+        try:
+            as_conf.reload(True)
+            parameters = as_conf.load_parameters()
+        except Exception:
+            raise AutosubmitCritical(
+                "Unable to gather the parameters from config files, check permissions.",
+                7012,
+            )
+        # Performance Metrics call
+        try:
+            import requests
+
+            BasicConfig.read()
+            request = requests.get(
+                f"{BasicConfig.AUTOSUBMIT_API_URL}/performance/{expid}"
+            )
+            performance_metrics = json.loads(request.text)
+            # If error, then None
+            performance_metrics = (
+                None
+                if performance_metrics and performance_metrics["error"] is True
+                else performance_metrics
+            )
+            if performance_metrics:
+                for key in ignore_performance_keys:
+                    performance_metrics.pop(key, None)
+        except Exception:
+            Log.printlog("Autosubmit couldn't retrieve performance metrics.")
+            performance_metrics = None
+        # Preparation for section parameters
+        try:
+            submitter = ParamikoSubmitter(as_conf=as_conf)
+            hpcarch = submitter.platforms[as_conf.get_platform()]
+        except Exception as e:
+            Log.warning(
+                f"Failed creating Paramiko submitter, will try loading only the local platform: {str(e)}"
+            )
+            submitter = ParamikoSubmitter(as_conf=as_conf)
+            hpcarch = submitter.platforms[as_conf.get_platform()]
+
+        job_list = load_job_list(expid, as_conf)
+        for job in job_list.get_job_list():
+            if job.platform_name is None or job.platform_name == "":
+                job.platform_name = hpcarch.name
+            job.platform = submitter.platforms[job.platform_name]
+
+        if show_all_parameters:
+            Log.info("Gathering all parameters (all keys are on upper_case)")
+            parameter_output = f"{expid}_parameter_list_{datetime.today().strftime('%Y%m%d-%H%M%S')}.txt"
+            parameter_file = open(os.path.join(tmp_path, parameter_output), "w")
+            # parameters
+            parameters = as_conf.load_parameters()
+            global_keys = set(parameters.keys())
+            jobs_parameters = {}
+            try:
+                for job in job_list.get_job_list():
+                    job_parameters = job.update_parameters(as_conf, set_attributes=True)
+                    for key, value in job_parameters.items():
+                        if key in global_keys or key.startswith("JOBS."):
+                            continue
+                        jobs_parameters["JOBS" + "." + job.section + "." + key] = value
+            except Exception:
+                pass
+            parameters.update(jobs_parameters)
+            for key, value in parameters.items():
+                if value is not None and len(str(value)) > 0:
+                    full_value = key + "=" + str(value) + "\n"
+                    parameter_file.write(full_value)
+                else:
+                    if placeholders:
+                        parameter_file.write(key + "=" + "%" + key + "%" + "\n")
+                    else:
+                        parameter_file.write(key + "=" + "-" + "\n")
+
+            if performance_metrics is not None and len(str(performance_metrics)) > 0:
+                for key in performance_metrics:
+                    parameter_file.write(
+                        f"{key} = {performance_metrics.get(key, '-')}\n"
+                    )
+            parameter_file.close()
+
+            os.chmod(os.path.join(tmp_path, parameter_output), 0o755)
+            Log.result(
+                f"A list of all parameters has been written on {os.path.join(tmp_path, parameter_output)}"
+            )
+
+        if template_file_path is not None:
+            if not os.path.exists(template_file_path):
+                raise AutosubmitCritical(
+                    f"Template {template_file_path} doesn't exist ", 7014
+                )
+            Log.info("Rendering report template (keys are case-insensitive)")
+            with open(template_file_path, "r") as f:
+                template_content = f.read()
+            lookup = {k.upper(): str(v) for k, v in parameters.items()}
+            if performance_metrics:
+                lookup.update(
+                    {k.upper(): str(v) for k, v in performance_metrics.items()}
+                )
+            unknown: list[str] = []
+
+            def _sub(match):
+                escaped, key = match.group(1), match.group(2)
+                if escaped is not None:
+                    return f"%{escaped}%"
+                value = lookup.get(key.upper())
+                if value is None or value == "":
+                    unknown.append(key)
+                    return f"%{key}%" if placeholders else "-"
+                return value
+
+            rendered = sub(r"%%([^%\s]+)%%|%([^%\s]+)%", _sub, template_content)
+            if unknown:
+                unique = sorted(set(unknown))
+                sample = ", ".join(unique[:10])
+                suffix = "..." if len(unique) > 10 else ""
+                rendering = "kept verbatim" if placeholders else 'replaced with "-"'
+                Log.warning(
+                    f"{len(unique)} placeholder(s) in the template did not "
+                    f"match any parameter and were {rendering}: {sample}{suffix}"
+                )
+            template_suffix = os.path.splitext(template_file_path)[1] or ".txt"
+            report = (
+                f"{expid}_report_"
+                f"{datetime.today().strftime('%Y%m%d-%H%M%S')}"
+                f"{template_suffix}"
+            )
+            report_path = os.path.join(tmp_path, report)
+            with open(report_path, "w") as f:
+                f.write(rendered)
+            os.chmod(report_path, 0o755)
+            Log.result(f"Report {report} has been created on {report_path}")
+        return True
+    except AutosubmitError:
+        raise
+    except AutosubmitCritical:
+        raise
+    except Exception as e:
+        raise AutosubmitCritical(
+            "Unknown error while reporting the parameters list, likely it is due IO issues",
+            7040,
+            str(e),
+        )

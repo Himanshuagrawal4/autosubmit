@@ -17,7 +17,7 @@
 
 """upgrade
 
-Upgrade an Autosubmit 3 experiment to work with Autosubmit 4.
+Upgrades an Autosubmit 3 experiment to work with Autosubmit 4.
 
 It converts old ``INI/.conf`` files into YAML, and checks for deprecated
 variables.

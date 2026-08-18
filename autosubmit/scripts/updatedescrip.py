@@ -17,8 +17,7 @@
 
 """updatedescrip
 
-Update the description of an Autosubmit experiment. It is persisted in the
-database.
+Updates the description of an experiment.
 
 Examples:
 

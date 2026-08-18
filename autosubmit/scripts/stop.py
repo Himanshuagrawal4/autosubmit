@@ -17,8 +17,7 @@
 
 """stop
 
-Stops running Autosubmit experiments or all currently running Autosubmit
-processes.
+Stops running experiments or all currently running Autosubmit processes.
 
 Optionally, active jobs belonging to the experiment can also be cancelled
 through the configured job platform (e.g., Slurm). Jobs can be filtered by

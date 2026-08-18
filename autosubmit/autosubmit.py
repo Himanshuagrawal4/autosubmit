@@ -1,10 +1,8 @@
 import argparse
 import copy
 import datetime
-import json
 import os
 import pwd
-import re
 import shutil
 import signal
 import time
@@ -276,18 +274,7 @@ class Autosubmit:
             # Report
             subparser = subparsers.add_parser(
                 'report', description="Show metrics.. ")
-            subparser.add_argument('expid', help='experiment identifier')
-            subparser.add_argument(
-                '-t', '--template', type=str, help='Supply the metric template.')
-            subparser.add_argument('-all', '--show_all_parameters', action='store_true',
-                                   default=False, help='Writes a file containing all parameters')
-            subparser.add_argument(
-                '-fp', '--folder_path', type=str, help='Allows to select a non-default folder.')
-            subparser.add_argument(
-                '-p', '--placeholders', default=False, action='store_true',
-                help='disables the substitution of placeholders by -')
-            subparser.add_argument('-v', '--update_version', action='store_true',
-                                   default=False, help='Update experiment version')
+
             # Configure
             subparser = subparsers.add_parser(
                 "configure",
@@ -452,9 +439,6 @@ class Autosubmit:
         elif args.command == 'inspect':
             return Autosubmit.inspect(args.expid, args.list, args.filter_chunks, args.filter_status,
                                       args.filter_type, args.force, args.check_wrapper, args.quick)
-        elif args.command == 'report':
-            return Autosubmit.report(args.expid, args.template, args.show_all_parameters, args.folder_path,
-                                     args.placeholders)
         elif args.command == 'describe':
             return Autosubmit.describe(args.expid, args.user)
         elif args.command == 'migrate':
@@ -1574,150 +1558,6 @@ class Autosubmit:
                 f"An error has occurred while generating the detailed view of the jobs after recovery. Trace: {str(e)}")
 
         return True
-
-    @staticmethod
-    def report(expid: str, template_file_path="", show_all_parameters=False, folder_path="",
-               placeholders=False) -> bool:
-        """Show report for specified experiment.
-
-        :param expid: experiment identifier
-        :param template_file_path: path to template file
-        :param show_all_parameters: show all parameters
-        :param folder_path: path to folder
-        :param placeholders: show placeholders
-        """
-        try:
-            ignore_performance_keys = ["error_message",
-                                       "warnings_job_data", "considered"]
-            exp_path = os.path.join(BasicConfig.LOCAL_ROOT_DIR, expid)
-            tmp_path = os.path.join(exp_path, BasicConfig.LOCAL_TMP_DIR)
-            if folder_path is not None and len(str(folder_path)) > 0:
-                tmp_path = folder_path
-            # Gather experiment info
-            as_conf = AutosubmitConfig(expid, BasicConfig, YAMLParserFactory())
-            try:
-                as_conf.reload(True)
-                parameters = as_conf.load_parameters()
-            except Exception:
-                raise AutosubmitCritical(
-                    "Unable to gather the parameters from config files, check permissions.", 7012)
-            # Performance Metrics call
-            try:
-                import requests
-                BasicConfig.read()
-                request = requests.get(f"{BasicConfig.AUTOSUBMIT_API_URL}/performance/{expid}")
-                performance_metrics = json.loads(request.text)
-                # If error, then None
-                performance_metrics = None if performance_metrics and performance_metrics[
-                    "error"] is True else performance_metrics
-                if performance_metrics:
-                    for key in ignore_performance_keys:
-                        performance_metrics.pop(key, None)
-            except Exception:
-                Log.printlog("Autosubmit couldn't retrieve performance metrics.")
-                performance_metrics = None
-            # Preparation for section parameters
-            try:
-                submitter = ParamikoSubmitter(as_conf=as_conf)
-                hpcarch = submitter.platforms[as_conf.get_platform()]
-            except Exception as e:
-                Log.warning(f'Failed creating Paramiko submitter, will try loading only the local platform: {str(e)}')
-                submitter = ParamikoSubmitter(as_conf=as_conf)
-                hpcarch = submitter.platforms[as_conf.get_platform()]
-
-            job_list = Autosubmit.load_job_list(expid, as_conf)
-            for job in job_list.get_job_list():
-                if job.platform_name is None or job.platform_name == "":
-                    job.platform_name = hpcarch.name
-                job.platform = submitter.platforms[job.platform_name]
-
-            if show_all_parameters:
-                Log.info("Gathering all parameters (all keys are on upper_case)")
-                parameter_output = f'{expid}_parameter_list_{datetime.datetime.today().strftime("%Y%m%d-%H%M%S")}.txt'
-                parameter_file = open(os.path.join(
-                    tmp_path, parameter_output), 'w')
-                # parameters
-                parameters = as_conf.load_parameters()
-                global_keys = set(parameters.keys())
-                jobs_parameters = {}
-                try:
-                    for job in job_list.get_job_list():
-                        job_parameters = job.update_parameters(as_conf, set_attributes=True)
-                        for key, value in job_parameters.items():
-                            if key in global_keys or key.startswith("JOBS."):
-                                continue
-                            jobs_parameters["JOBS" + "." + job.section + "." + key] = value
-                except Exception:
-                    pass
-                parameters.update(jobs_parameters)
-                for key, value in parameters.items():
-                    if value is not None and len(str(value)) > 0:
-                        full_value = key + "=" + str(value) + "\n"
-                        parameter_file.write(full_value)
-                    else:
-                        if placeholders:
-                            parameter_file.write(
-                                key + "=" + "%" + key + "%" + "\n")
-                        else:
-                            parameter_file.write(key + "=" + "-" + "\n")
-
-                if performance_metrics is not None and len(str(performance_metrics)) > 0:
-                    for key in performance_metrics:
-                        parameter_file.write(f"{key} = {performance_metrics.get(key, '-')}\n")
-                parameter_file.close()
-
-                os.chmod(os.path.join(tmp_path, parameter_output), 0o755)
-                Log.result(f"A list of all parameters has been written on {os.path.join(tmp_path, parameter_output)}")
-
-            if template_file_path is not None:
-                if not os.path.exists(template_file_path):
-                    raise AutosubmitCritical(
-                        f"Template {template_file_path} doesn't exist ", 7014)
-                Log.info("Rendering report template (keys are case-insensitive)")
-                with open(template_file_path, 'r') as f:
-                    template_content = f.read()
-                lookup = {k.upper(): str(v) for k, v in parameters.items()}
-                if performance_metrics:
-                    lookup.update({k.upper(): str(v) for k, v in performance_metrics.items()})
-                unknown: list[str] = []
-                def _sub(match):
-                    escaped, key = match.group(1), match.group(2)
-                    if escaped is not None:
-                        return f'%{escaped}%'
-                    value = lookup.get(key.upper())
-                    if value is None or value == '':
-                        unknown.append(key)
-                        return f'%{key}%' if placeholders else '-'
-                    return value
-                rendered = re.sub(r'%%([^%\s]+)%%|%([^%\s]+)%', _sub, template_content)
-                if unknown:
-                    unique = sorted(set(unknown))
-                    sample = ', '.join(unique[:10])
-                    suffix = '...' if len(unique) > 10 else ''
-                    rendering = 'kept verbatim' if placeholders else 'replaced with "-"'
-                    Log.warning(
-                        f"{len(unique)} placeholder(s) in the template did not "
-                        f"match any parameter and were {rendering}: {sample}{suffix}"
-                    )
-                template_suffix = os.path.splitext(template_file_path)[1] or '.txt'
-                report = (
-                    f'{expid}_report_'
-                    f'{datetime.datetime.today().strftime("%Y%m%d-%H%M%S")}'
-                    f'{template_suffix}'
-                )
-                report_path = os.path.join(tmp_path, report)
-                with open(report_path, 'w') as f:
-                    f.write(rendered)
-                os.chmod(report_path, 0o755)
-                Log.result(f"Report {report} has been created on {report_path}")
-            return True
-        except AutosubmitError:
-            raise
-        except AutosubmitCritical:
-            raise
-        except BaseException as e:
-            raise AutosubmitCritical("Unknown error while reporting the parameters list, likely it is due IO issues",
-                                     7040, str(e))
 
     @staticmethod
     def describe(input_experiment_list="*", get_from_user=""):

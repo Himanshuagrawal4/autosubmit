@@ -17,7 +17,7 @@
 
 """unarchive
 
-Unarchive an experiment.
+Unarchives an experiment.
 
 Decompresses the experiment archive, ensuring the experiment can be used again.
 """
