@@ -35,6 +35,7 @@ from autosubmit.log.log import AutosubmitCritical, AutosubmitError, Log
 
 __all__ = [
     "clean",
+    "copy_code",
     "copy_experiment",
     "delete_experiment",
     "new_experiment",
@@ -381,22 +382,16 @@ def copy_code(
     """Method to copy code from experiment repository to project directory.
 
     :param as_conf: experiment configuration class
-    :type as_conf: AutosubmitConfig
     :param expid: experiment identifier
-    :type expid: str
     :param project_type: project type (git, svn, local)
-    :type project_type: str
     :param force: if True, overwrites current data
     :return: True if successful, False if not
-    :rtype: bool
     """
-
     project_destination = as_conf.get_project_destination()
-    if project_destination is None or len(project_destination) == 0:
-        if project_type.lower() != "none":
-            raise AutosubmitCritical(
-                "Autosubmit couldn't identify the project destination.", 7014
-            )
+    if not project_destination and project_type.lower() != "none":
+        raise AutosubmitCritical(
+            "Autosubmit couldn't identify the project destination.", 7014
+        )
 
     if project_type == "git":
         return clone_repository(as_conf, force)
@@ -480,7 +475,7 @@ def copy_code(
             )
         Log.debug(f"{output}")
     elif project_type == "local":
-        local_project: str = as_conf.get_local_project_path()
+        local_project: Path = as_conf.get_local_project_path()
         if not local_project:
             raise AutosubmitCritical(
                 "Empty project path! Please change this parameter to a valid one.", 7014

@@ -33,7 +33,7 @@ from autosubmit.scripts._args import (
     parse_expids,
 )
 from autosubmit.scripts._initialise import initialise_command
-from autosubmit.scripts._validators import (
+from autosubmit.scripts._validation import (
     validate_host_prohibited_commands,
     validate_required_files,
 )
@@ -41,7 +41,7 @@ from autosubmit.scripts._validators import (
 if TYPE_CHECKING:
     from autosubmit.profiler.profiler import Profiler
     from autosubmit.scripts._args import AutosubmitOptions, OptionsT
-    from autosubmit.scripts._validators import Validator
+    from autosubmit.scripts._validation import Validator
 
 __all__ = ["cli_function"]
 

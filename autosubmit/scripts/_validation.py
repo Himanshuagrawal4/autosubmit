@@ -184,7 +184,7 @@ def validate_expid(command: str, opts: ExpidOptions) -> None:
     :param opts: The object with options containing the experiment identifier.
     """
     expid = opts.expid
-    if expid is None:
+    if command == 'stop' and expid is None:
         return
 
     expids = split(r"[,\s]+", expid.strip())
