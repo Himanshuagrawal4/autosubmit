@@ -31,7 +31,6 @@ from autosubmit.config.utils import copy_as_config
 from autosubmit.config.yamlparser import YAMLParserFactory
 from autosubmit.database.db_common import (
     check_experiment_exists,
-    create_db,
     get_autosubmit_version,
     get_experiment_description,
     get_experiment_expids,
@@ -45,9 +44,6 @@ from autosubmit.git.autosubmit_git import (
     is_git_repo,
 )
 from autosubmit.helpers.utils import get_rc_path
-from autosubmit.history.database_managers.experiment_history_db_manager import (
-    get_last_run_id,
-)
 from autosubmit.history.experiment_history import ExperimentHistory
 from autosubmit.job.job import Job, WrapperJob
 from autosubmit.job.job_common import Status
@@ -342,10 +338,6 @@ class Autosubmit:
             group.add_argument('--local', action="store_true", help='configure only for using Autosubmit from this '
                                                                     'path')
 
-            # Install
-            subparsers.add_parser(
-                'install', description='install database for autosubmit on the configured folder')
-
             # Test Case
             subparser = subparsers.add_parser(
                 'testcase', description='create test case experiment')
@@ -510,8 +502,6 @@ class Autosubmit:
                 args.database_backend,
                 args.database_conn_url,
             )
-        elif args.command == 'install':
-            return Autosubmit.install()
         elif args.command == 'testcase':
             if args.chunks:
                 warnings.warn('chunks is deprecated and will be removed in a future major release!')
@@ -2020,41 +2010,6 @@ class Autosubmit:
             raise
         except BaseException as e:
             raise AutosubmitCritical(str(e), 7014)
-        return True
-
-    @staticmethod
-    def install():
-        """Creates a new database instance for autosubmit at the configured path."""
-        dirs = [
-            BasicConfig.LOCAL_ROOT_DIR,
-            BasicConfig.GLOBAL_LOG_DIR,
-            BasicConfig.STRUCTURES_DIR,
-            BasicConfig.JOBDATA_DIR,
-            BasicConfig.HISTORICAL_LOG_DIR,
-            BasicConfig.DB_DIR,
-        ]
-        for dir in dirs:
-            create_me = Path(dir)
-            create_me.mkdir(parents=True, exist_ok=True)
-            create_me.chmod(0o775)
-
-        sep = '\n\t'
-        Log.result(sep.join(['Directories have been created and configured successfully:'] + [str(d) for d in dirs]))
-
-        if BasicConfig.DATABASE_BACKEND == 'sqlite':
-            if not os.path.exists(BasicConfig.DB_PATH):
-                Log.info("Creating autosubmit database...")
-                query_file = read_files('autosubmit.database') / 'data/autosubmit.sql'
-                query = query_file.read_text()
-                if not create_db(query):
-                    raise AutosubmitCritical("Can not write database file", 7004)
-                Log.result("Autosubmit database created successfully")
-            else:
-                raise AutosubmitCritical("Database already exists.", 7004)
-        else:
-            Log.info("Creating autosubmit Postgres database...")
-            if not create_db(''):
-                raise AutosubmitCritical("Failed to create Postgres database", 7004)
         return True
 
     @staticmethod

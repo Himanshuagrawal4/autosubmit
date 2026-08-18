@@ -63,8 +63,8 @@ def cli_function(
     * handling command exceptions;
     * converting command return values into process exit codes.
 
-    :param options_type: The type of the options for the sub-command.
     :param args_parser: The argparse parser for the sub-command.
+    :param options_type: The type of the options for the sub-command.
     :param validators: A validation function for the sub-command.
     :raises ValueError: If ``options_type`` or ``args_parser`` are not provided.
     """
@@ -108,7 +108,7 @@ def cli_function(
 
             # Add arguments that are common to all Autosubmit sub-commands.
             expid_mode = get_expid_mode(options_type)
-            add_common_arguments(parser, expid_mode=expid_mode)
+            add_common_arguments(parser, expid_mode=expid_mode, options_type=options_type)
 
             opts = parser.parse_args(args, namespace=options_type())
 

@@ -32,6 +32,7 @@ from autosubmit.log.log import AutosubmitCritical, AutosubmitError, Log
 
 __all__ = [
     "AutosubmitOptions",
+    "DefaultOptions",
     "ExpidMode",
     "ExpidOptions",
     "OptionsT",
@@ -45,7 +46,11 @@ __all__ = [
 
 
 class AutosubmitOptions(Namespace):
-    """Common options for Autosubmit commands."""
+    """Autosubmit options object."""
+
+
+class DefaultOptions(AutosubmitOptions):
+    """Default options for Autosubmit commands."""
 
     update_version: bool
     """Whether to update the experiment version on disk or database."""
@@ -60,7 +65,7 @@ OptionsT = TypeVar("OptionsT", bound=AutosubmitOptions)
 """Generic type for options objects."""
 
 
-class ExpidOptions(AutosubmitOptions):
+class ExpidOptions(DefaultOptions):
     """Options that contain an experiment identifier."""
 
     expid: str | None
@@ -118,26 +123,31 @@ def add_common_arguments(
     parser: ArgumentParser,
     *,
     expid_mode: ExpidMode,
+    options_type: type["AutosubmitOptions"],
 ) -> None:
     """Add common Autosubmit CLI arguments to the parser.
 
     :param parser: The argparse parser to add arguments to.
     :param expid_mode: The expid mode.
+    :param options_type: The type of the options for the sub-command.
     """
-    if expid_mode is ExpidMode.REQUIRED:
-        parser.add_argument("expid", type=str, help="Experiment identifier")
-    elif expid_mode is ExpidMode.OPTIONAL:
-        # TODO: is optional required at all?
-        parser.add_argument("expid", type=str, nargs="?", help="Experiment identifier")
+    if issubclass(options_type, DefaultOptions):
+        if expid_mode is ExpidMode.REQUIRED:
+            parser.add_argument("expid", type=str, help="Experiment identifier")
+        elif expid_mode is ExpidMode.OPTIONAL:
+            # TODO: is optional required at all?
+            parser.add_argument(
+                "expid", type=str, nargs="?", help="Experiment identifier"
+            )
 
-    # Update the Autosubmit version of the experiment when running the command requested.
-    parser.add_argument(
-        "-v",
-        "--update_version",
-        action="store_true",
-        default=False,
-        help="Update experiment version",
-    )
+        # Update the Autosubmit version of the experiment when running the command requested.
+        parser.add_argument(
+            "-v",
+            "--update_version",
+            action="store_true",
+            default=False,
+            help="Update experiment version",
+        )
     # Run the command requested with a profiler.
     parser.add_argument(
         "--profile",
