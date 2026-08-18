@@ -61,9 +61,10 @@ from autosubmit.scripts._validation import validate_expid
 class CatlogOptions(ExpidOptions):
     """Options for the catlog command."""
 
-    project: bool
-    plot: bool
-    stats: bool
+    file: str
+    mode: str
+    inspect: bool
+    ID: str
 
 
 def args_parser() -> ArgumentParser:

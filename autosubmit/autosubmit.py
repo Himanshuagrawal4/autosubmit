@@ -7,7 +7,6 @@ import pwd
 import re
 import shutil
 import signal
-import tarfile
 import time
 import warnings
 from collections import defaultdict
@@ -17,7 +16,6 @@ from contextlib import suppress
 from importlib.resources import files as read_files
 from pathlib import Path
 from time import sleep
-from typing import TYPE_CHECKING
 
 from portalocker import Lock
 from portalocker.exceptions import BaseLockException
@@ -31,7 +29,6 @@ from autosubmit.config.utils import copy_as_config
 from autosubmit.config.yamlparser import YAMLParserFactory
 from autosubmit.database.db_common import (
     check_experiment_exists,
-    get_autosubmit_version,
     get_experiment_description,
     get_experiment_expids,
     update_experiment_description_version,
@@ -59,9 +56,6 @@ from autosubmit.platforms.platform import Platform
 from autosubmit.utils import (
     as_conf_default_values,
 )
-
-if TYPE_CHECKING:
-    from rocrate.rocrate import ROCrate
 
 
 class Autosubmit:
@@ -420,15 +414,7 @@ class Autosubmit:
             # Unarchive
             subparser = subparsers.add_parser(
                 'unarchive', description='unarchive an experiment')
-            subparser.add_argument('expid', help='experiment identifier')
-            subparser.add_argument('-nclean', '--noclean', default=False, action='store_true',
-                                   help='Avoid Cleaning of experiment folder')
-            subparser.add_argument('-uc', '--uncompressed', default=False, action='store_true',
-                                   help='Extract files of the tar file without gzip compression')
-            subparser.add_argument('-v', '--update_version', action='store_true',
-                                   default=False, help='Update experiment version')
-            subparser.add_argument('--rocrate', action='store_true', default=False,
-                                   help='Unarchive an RO-Crate file')
+
             # update proj files
             subparser = subparsers.add_parser('upgrade', description='Updates autosubmit 3 proj files to autosubmit 4')
             subparser.add_argument('expid', help='experiment identifier')
@@ -522,9 +508,6 @@ class Autosubmit:
         elif args.command == 'archive':
             return Autosubmit.archive(args.expid, noclean=args.noclean, uncompress=args.uncompress,
                                       rocrate=args.rocrate)
-        elif args.command == 'unarchive':
-            return Autosubmit.unarchive(args.expid, uncompressed=args.uncompressed, rocrate=args.rocrate)
-
         elif args.command == 'updatedescrip':
             return Autosubmit.update_description(args.expid, args.description)
 
@@ -1257,8 +1240,6 @@ class Autosubmit:
             if len(job_list.get_failed_from_db()) > 0:
                 return 1
         return 0
-
-
 
     @staticmethod
     def save_historical_edges(expid):
@@ -2013,15 +1994,12 @@ class Autosubmit:
         return True
 
     @staticmethod
-    def refresh(expid, model_conf, jobs_conf):
+    def refresh(expid: str, model_conf: bool, jobs_conf: bool):
         """Refresh project folder for given experiment
 
         :param model_conf:
-        :type model_conf: bool
         :param jobs_conf:
-        :type jobs_conf: bool
         :param expid: experiment identifier
-        :type expid: str
         """
         try:
             check_ownership(expid, raise_error=True)
@@ -2049,11 +2027,11 @@ class Autosubmit:
         return True
 
     @staticmethod
-    def update_version(expid):
+    def update_version(expid: str) -> bool:
         """Refresh experiment version with the current autosubmit version.
 
         :param expid: experiment identifier
-        :type expid: str
+        :return: True if successful, False otherwise
         """
         as_conf = AutosubmitConfig(expid, BasicConfig, YAMLParserFactory())
         as_conf.reload(force_load=True)
@@ -2072,272 +2050,6 @@ class Autosubmit:
         Log.info("Experiment found.")
         Log.info(f"Setting {expid} description to '{new_description}'")
         return update_experiment_description_version(expid, description=new_description)
-
-    @staticmethod
-    def rocrate(expid: str, path: Path) -> 'ROCrate | None':
-        """Produces an RO-Crate archive for an Autosubmit experiment.
-
-        Skips other crate ZIP archive files in ``tmp/ASLOGS``. It ignores
-        files that start with ``<EXPID>-crate`` and end with ``.zip``.
-
-        :param expid: experiment ID
-        :param path: path to save the RO-Crate in
-        :return: ``True`` if successful, ``False`` otherwise
-        """
-        from textwrap import dedent
-
-        from autosubmit.statistics.statistics import Statistics
-
-        as_conf = AutosubmitConfig(expid)
-        # ``.reload`` will call the function to unify the YAML configuration.
-        as_conf.reload(True)
-
-        workflow_configuration = as_conf.experiment_data
-
-        # Load the rocrate prepopulated file, or raise an error and write the template.
-        # Similar to what COMPSs does.
-        # See: https://github.com/bsc-wdc/compss/blob/9e79542eef60afa9e288e7246e697bd7ac42db08/compss/runtime/scripts/
-        #      system/provenance/generate_COMPSs_RO-Crate.py
-        rocrate_json = workflow_configuration.get('ROCRATE', None)
-        if not rocrate_json:
-            Log.error(dedent('''\
-                No ROCRATE configuration value provided! Use it to create your
-                JSON-LD schema, using @id, @type, and other schema.org attributes,
-                and it will be merged with the values retrieved from the workflow
-                configuration. Some values are not present in Autosubmit, such as
-                license, so you must provide it if you want to include in your
-                RO-Crate data, e.g. create a file $expid/conf/rocrate.yml (or use
-                an existing one) with a top level ROCRATE key, containing your
-                JSON-LD data:
-
-                ROCRATE:
-                  INPUTS:
-                    # Add the extra keys to be exported.
-                    - "MHM"
-                  OUTPUTS:
-                    # Relative to the Autosubmit project folder.
-                    - "*/*.gif"
-                  PATCH: |
-                    {
-                      "@graph": [
-                        {
-                          "@id": "./",
-                          "license": "Apache-2.0",
-                          "creator": {
-                            "@id": "https://orcid.org/0000-0001-8250-4074"
-                          }
-                        },
-                        {
-                          "@id": "https://orcid.org/0000-0001-8250-4074",
-                          "@type": "Person",
-                          "affiliation": {
-                              "@id": "https://ror.org/05sd8tv96"
-                          }
-                        },
-                        ...
-                      ]
-                    }
-                '''))
-            raise AutosubmitCritical("You must provide an ROCRATE configuration key when using RO-Crate...", 7014)
-
-        # Read job list (from pickles) to retrieve start and end time.
-        # Code adapted from ``autosubmit stats``.
-        job_list = Autosubmit.load_job_list(expid, as_conf)
-        jobs = job_list.get_job_list()
-        exp_stats = Statistics(jobs=jobs, start=None, end=None, queue_time_fix={})
-        exp_stats.calculate_statistics()
-        start_time = None
-        end_time = None
-        # N.B.: ``exp_stats.jobs_stat`` is sorted in reverse order.
-        number_of_jobs = len(exp_stats.jobs_stat)
-        if number_of_jobs > 0:
-            start_time = exp_stats.jobs_stat[-1].start_time.replace(microsecond=0).isoformat()
-        if number_of_jobs > 1:
-            end_time = exp_stats.jobs_stat[0].finish_time.replace(microsecond=0).isoformat()
-
-        from autosubmit.provenance.rocrate import create_rocrate_archive
-        return create_rocrate_archive(as_conf, rocrate_json, jobs, start_time, end_time, path)
-
-    @staticmethod
-    def provenance(expid: str, rocrate: bool = False) -> bool:
-        """Create the experiment provenance archive.
-
-        :param expid: experiment identifier
-        :type expid: str
-        :param rocrate: flag to enable RO-Crate
-        :type rocrate: bool
-        """
-
-        if not rocrate:
-            msg = "Can not create RO-Crate ZIP file. Argument '--rocrate' required"
-            raise AutosubmitCritical(msg, 7012)
-
-        aslogs_folder = Path(
-            BasicConfig.LOCAL_ROOT_DIR,
-            expid,
-            BasicConfig.LOCAL_TMP_DIR,
-            BasicConfig.LOCAL_ASLOG_DIR
-        )
-
-        try:
-            r = Autosubmit.rocrate(expid, Path(aslogs_folder))
-            Log.info('RO-Crate ZIP file created!')
-            return r is not None
-        except Exception as e:
-            raise AutosubmitCritical(f"Error creating RO-Crate ZIP file: {str(e)}", 7012)
-
-    @staticmethod
-    def archive(expid, noclean=True, uncompress=True, rocrate=False):
-        """Archives an experiment: call clean (if experiment is of version 3 or later), compress folder
-        to tar.gz and moves to year's folder
-
-        :param expid: experiment identifier
-        :type expid: str
-        :param noclean: flag telling it whether to clean the experiment or not.
-        :type noclean: bool
-        :param uncompress: flag telling it whether to decompress or not.
-        :type uncompress: bool
-        :param rocrate: flag to enable RO-Crate
-        :type rocrate: bool
-        :return: ``True`` if the experiment has been successfully archived. ``False`` otherwise.
-        :rtype: bool
-        """
-        exp_folder = Path(BasicConfig.LOCAL_ROOT_DIR).joinpath(expid)
-
-        if not noclean:
-            # Cleaning to reduce file size.
-            version = get_autosubmit_version(expid)
-            if version is not None and version.startswith('3') and not Autosubmit.clean(expid, True, True, True):
-                raise AutosubmitCritical(
-                    "Can not archive project. Clean not successful", 7012)
-
-        # Getting year of last completed. If not, year of expid folder
-        year = None
-        tmp_folder = exp_folder.joinpath(BasicConfig.LOCAL_TMP_DIR)
-        if tmp_folder.is_dir():
-            for filename in tmp_folder.iterdir():
-                if filename.name.endswith("COMPLETED"):
-                    file_year = time.localtime(tmp_folder.joinpath(filename).stat().st_mtime).tm_year
-                    if year is None or year < file_year:
-                        year = file_year
-
-        if year is None:
-            year = time.localtime(os.path.getmtime(exp_folder)).tm_year
-        try:
-            year_path = Path(BasicConfig.LOCAL_ROOT_DIR).joinpath(str(year))
-            if not year_path.exists():
-                year_path.mkdir(mode=0o775, parents=True)
-        except Exception as e:
-            raise AutosubmitCritical(f"Failed to create year-directory {str(year)} for experiment {expid}", 7012,
-                                     str(e))
-        Log.info(f"Archiving in year {str(year)}")
-
-        if rocrate:
-            Autosubmit.rocrate(expid, year_path)
-            Log.info('RO-Crate ZIP file created!')
-        else:
-            # Creating tar file
-            Log.info("Creating tar file ... ")
-            try:
-                if not uncompress:
-                    compress_type = "w:gz"
-                    output_filepath = f'{expid}.tar.gz'
-                else:
-                    compress_type = "w"
-                    output_filepath = f'{expid}.tar'
-                year_path_file = year_path.joinpath(output_filepath)
-                with tarfile.open(year_path_file, compress_type) as tar:
-                    tar.add(exp_folder, arcname='')
-                    tar.close()
-                    year_path_file.chmod(mode=0o775)
-            except Exception as e:
-                raise AutosubmitCritical("Can not write tar file", 7012, str(e))
-
-            Log.info("Tar file created!")
-
-        try:
-            shutil.rmtree(exp_folder)
-        except Exception as e:
-            Log.warning(f"Can not fully remove experiments folder: {str(e)}")
-            if os.stat(exp_folder):
-                try:
-                    tmp_folder = os.path.join(
-                        BasicConfig.LOCAL_ROOT_DIR, "tmp")
-                    tmp_expid = os.path.join(tmp_folder, expid + "_to_delete")
-                    os.rename(exp_folder, tmp_expid)
-                    Log.warning(f"Experiment folder renamed to: {exp_folder}_to_delete")
-                except Exception as e:
-                    Autosubmit.unarchive(expid, uncompressed=False, rocrate=rocrate)
-                    raise AutosubmitCritical(
-                        "Can not remove or rename experiments folder", 7012, str(e))
-
-        Log.result("Experiment archived successfully")
-        return True
-
-    @staticmethod
-    def unarchive(experiment_id, uncompressed=True, rocrate=False):
-        """Unarchives an experiment: uncompress folder from tar.gz and moves to experiment root folder.
-
-        :param experiment_id: experiment identifier
-        :type experiment_id: str
-        :param uncompressed: if True, the tar file is uncompressed
-        :type uncompressed: bool
-        :param rocrate: flag to enable RO-Crate
-        :type rocrate: bool
-        """
-        exp_folder = Path(BasicConfig.LOCAL_ROOT_DIR, experiment_id)
-
-        # Searching by year. We will store it on database
-        year = datetime.datetime.today().year
-        archive_path = Path()
-        if rocrate:
-            compress_type = None
-            output_pathfile = f'{experiment_id}.zip'
-        elif not uncompressed:
-            compress_type = "r:gz"
-            output_pathfile = f'{experiment_id}.tar.gz'
-        else:
-            compress_type = "r:"
-            output_pathfile = f'{experiment_id}.tar'
-        while year > 2000:
-            archive_path = Path(BasicConfig.LOCAL_ROOT_DIR).joinpath(str(year), output_pathfile)
-            if archive_path.exists():
-                break
-            year -= 1
-
-        if year == 2000:
-            Log.error(f"Experiment {experiment_id} is not archived")
-            return False
-        Log.info(f"Experiment located in {year} archive")
-
-        # Creating tar file
-        Log.info("Unpacking tar file ... ")
-        exp_folder.mkdir(exist_ok=True, parents=True)
-        try:
-            if rocrate:
-                import zipfile
-                with zipfile.ZipFile(str(archive_path), 'r') as zip:
-                    zip.extractall(exp_folder)
-            else:
-                with tarfile.open(archive_path, compress_type) as tar:
-                    tar.extractall(exp_folder)
-                    tar.close()
-        except Exception as e:
-            shutil.rmtree(exp_folder, ignore_errors=True)
-            Log.printlog(f"Can not extract file: {str(e)}", 6012)
-            return False
-
-        Log.info("Unpacking finished")
-
-        try:
-            archive_path.unlink()
-        except Exception as e:
-            Log.printlog(f"Can not remove archived file folder: {str(e)}", 7012)
-            Log.result(f"Experiment {experiment_id} unarchived successfully")
-            return True
-
-        Log.result(f"Experiment {experiment_id} unarchived successfully")
-        return True
 
     @staticmethod
     def _create_project_associated_conf(as_conf: AutosubmitConfig, force_model_conf: bool,
@@ -2389,4 +2101,3 @@ class Autosubmit:
         test_case_id = Autosubmit.expid(description, hpc, copy_id, False, minimal_configuration, git_repo,
                                         git_branch, git_as_conf, use_local_minimal=use_local_minimal, testcase=True)
         return test_case_id.strip() != ''
-

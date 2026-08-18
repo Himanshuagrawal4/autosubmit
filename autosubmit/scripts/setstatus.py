@@ -37,6 +37,24 @@ from autosubmit.scripts._validation import validate_expid
 
 class SetstatusOptions(ExpidOptions):
     """Options for the setstatus command."""
+    noplot: bool
+    plot: bool
+    save: bool
+    status_final: str
+    list: str
+    filter_chunks: str
+    filter_status: str
+    filter_type: str
+    filter_type_chunk: str
+    filter_type_chunk_split: str
+    hide: bool
+    group_by: str
+    expand: str
+    expand_status: str
+    notransitive: bool
+    check_wrapper: bool
+    detail: bool
+
 
 
 def args_parser() -> ArgumentParser:
