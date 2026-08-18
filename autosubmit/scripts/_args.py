@@ -131,7 +131,19 @@ def add_common_arguments(
     :param expid_mode: The expid mode.
     :param options_type: The type of the options for the sub-command.
     """
-    if issubclass(options_type, DefaultOptions):
+    is_default_options = issubclass(options_type, DefaultOptions)
+    has_expid = (
+        is_default_options
+        or hasattr(options_type, "expid")
+        or "expid" in options_type.__annotations__
+    )
+    has_update_version = (
+        is_default_options
+        or hasattr(options_type, "update_version")
+        or "update_version" in options_type.__annotations__
+    )
+
+    if has_expid:
         if expid_mode is ExpidMode.REQUIRED:
             parser.add_argument("expid", type=str, help="Experiment identifier")
         elif expid_mode is ExpidMode.OPTIONAL:
@@ -140,6 +152,7 @@ def add_common_arguments(
                 "expid", type=str, nargs="?", help="Experiment identifier"
             )
 
+    if has_update_version:
         # Update the Autosubmit version of the experiment when running the command requested.
         parser.add_argument(
             "-v",
@@ -148,7 +161,8 @@ def add_common_arguments(
             default=False,
             help="Update experiment version",
         )
-    # Run the command requested with a profiler.
+
+    # Allow to run every Autosubmit sub-command with a profiler.
     parser.add_argument(
         "--profile",
         action="store_true",

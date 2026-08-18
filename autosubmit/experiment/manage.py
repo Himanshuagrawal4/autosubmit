@@ -32,7 +32,6 @@ from autosubmit.config.configcommon import AutosubmitConfig
 from autosubmit.database import db_common
 from autosubmit.experiment.detail_updater import ExperimentDetails
 from autosubmit.experiment.utils import (
-    check_ownership,
     get_experiment_owner,
     next_experiment_id,
 )

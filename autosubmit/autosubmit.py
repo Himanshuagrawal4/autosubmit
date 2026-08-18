@@ -24,7 +24,6 @@ from ruamel.yaml import YAML
 import autosubmit.statistics.utils as StatisticsUtils
 from autosubmit.config.basicconfig import BasicConfig
 from autosubmit.config.configcommon import AutosubmitConfig
-from autosubmit.config.upgrade_scripts import upgrade_scripts
 from autosubmit.config.utils import copy_as_config
 from autosubmit.config.yamlparser import YAMLParserFactory
 from autosubmit.database.db_common import (
@@ -415,11 +414,6 @@ class Autosubmit:
             subparser = subparsers.add_parser(
                 'unarchive', description='unarchive an experiment')
 
-            # update proj files
-            subparser = subparsers.add_parser('upgrade', description='Updates autosubmit 3 proj files to autosubmit 4')
-            subparser.add_argument('expid', help='experiment identifier')
-            subparser.add_argument('-f', '--files', nargs='+', type=str, help='list of files')
-
     @staticmethod
     def run_command(args: argparse.Namespace):
         expid = "None"
@@ -501,8 +495,6 @@ class Autosubmit:
             return Autosubmit.refresh(args.expid, args.model_conf, args.jobs_conf)
         elif args.command == 'updateversion':
             return Autosubmit.update_version(args.expid)
-        elif args.command == 'upgrade':
-            return upgrade_scripts(args.expid, files=args.files)
         elif args.command == 'provenance':
             return Autosubmit.provenance(args.expid, rocrate=args.rocrate)
         elif args.command == 'archive':
