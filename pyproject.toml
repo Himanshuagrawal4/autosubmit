@@ -158,6 +158,7 @@ ignore_missing_imports = true
 follow_untyped_imports = true
 
 [project.entry-points."autosubmit.command"]
+catlog = "autosubmit.scripts.catlog:main"
 changelog = "autosubmit.scripts.changelog:main"
 clean = "autosubmit.scripts.clean:main"
 create = "autosubmit.scripts.create:main"

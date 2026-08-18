@@ -21,8 +21,9 @@ import traceback
 from argparse import ArgumentParser, Namespace, RawDescriptionHelpFormatter
 from contextlib import suppress
 from enum import Enum
+from inspect import cleandoc
 from pathlib import Path
-from re import split
+from re import split, sub
 from typing import Any, TypeVar, cast, get_type_hints
 
 from portalocker.exceptions import BaseLockException
@@ -149,6 +150,17 @@ def add_common_arguments(
     # TODO: add --debug here or --verbose later...
 
 
+def clean_docstring(doc: str) -> str:
+    """Prepare the docstring text for terminal display.
+
+    :param doc: The docstring to prepare.
+    :return: The cleaned docstring.
+    """
+    # Sphinx inline literals: ``text`` -> text
+    doc = sub(r"``([^`]+)``", r"\1", doc)
+    return cleandoc(doc)
+
+
 def create_argparse_parser(docs: str | None, *, add_help=True) -> ArgumentParser:
     """Create an ArgumentParser from the docstring.
 
@@ -165,6 +177,8 @@ def create_argparse_parser(docs: str | None, *, add_help=True) -> ArgumentParser
     """
     if not docs:
         raise ValueError("Missing docstring")
+
+    docs = clean_docstring(docs)
 
     lines = docs.splitlines()
     title = lines[0].strip()
