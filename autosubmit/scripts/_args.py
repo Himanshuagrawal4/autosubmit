@@ -68,7 +68,7 @@ OptionsT = TypeVar("OptionsT", bound=AutosubmitOptions)
 class ExpidOptions(DefaultOptions):
     """Options that contain an experiment identifier."""
 
-    expid: str | None
+    expid: str
     """The experiment identifier."""
 
 
@@ -119,6 +119,14 @@ def get_expid_mode(
     raise TypeError(f"{options_type.__name__}.expid must be str or str | None")
 
 
+def _has_argument(parser: ArgumentParser, name: str) -> bool:
+    """Check if an argparse parser already contains an argument definition."""
+    return any(
+        name in action.option_strings or action.dest == name
+        for action in parser._actions
+    )
+
+
 def add_common_arguments(
     parser: ArgumentParser,
     *,
@@ -143,7 +151,7 @@ def add_common_arguments(
         or "update_version" in options_type.__annotations__
     )
 
-    if has_expid:
+    if has_expid and not _has_argument(parser, "expid"):
         if expid_mode is ExpidMode.REQUIRED:
             parser.add_argument("expid", type=str, help="Experiment identifier")
         elif expid_mode is ExpidMode.OPTIONAL:
@@ -152,7 +160,7 @@ def add_common_arguments(
                 "expid", type=str, nargs="?", help="Experiment identifier"
             )
 
-    if has_update_version:
+    if has_update_version and not _has_argument(parser, "update_version"):
         # Update the Autosubmit version of the experiment when running the command requested.
         parser.add_argument(
             "-v",

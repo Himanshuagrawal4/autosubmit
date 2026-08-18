@@ -17,19 +17,38 @@
 
 """stop
 
-Stops a running Autosubmit experiment.
+Stops running Autosubmit experiments or all currently running Autosubmit
+processes.
 
-TODO: Better description.
+Optionally, active jobs belonging to the experiment can also be cancelled
+through the configured job platform (e.g., Slurm). Jobs can be filtered by
+their current status and assigned a final status after cancellation.
 
 Examples:
 
-    TODO: examples
+    # Stop a single experiment
+    $ autosubmit stop a000
+
+    # Stop multiple experiments
+    $ autosubmit stop a000,a001,a002
+
+    # Force-stop a single experiment
+    $ autosubmit stop a000 --force
+
+    # Stop all currently running Autosubmit processes
+    $ autosubmit stop --all
+
+    # Force-stop all currently running Autosubmit processes
+    $ autosubmit stop --force_all
+
+    # Stop all currently running Autosubmit processes without confirmation
+    $ autosubmit stop --all --yes
 """
 
 from argparse import Action, ArgumentParser
 
 from autosubmit.scripts._args import (
-    ExpidOptions,
+    DefaultOptions,
     create_argparse_parser,
 )
 from autosubmit.scripts._cli_function import cli_function
@@ -37,7 +56,7 @@ from autosubmit.scripts._validation import validate_expid
 from autosubmit.workflow.manage import stop
 
 
-class StopOptions(ExpidOptions):
+class StopOptions(DefaultOptions):
     """Options for the stop command."""
 
     expid: str | None
@@ -65,7 +84,7 @@ def args_parser() -> ArgumentParser:
 
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument(
-        "expid", help="experiment identifiers separated by commas", nargs="?"
+        "expid", help="Experiment identifiers separated by commas", nargs="?"
     )
     parser.add_argument(
         "-f",

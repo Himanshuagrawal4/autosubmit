@@ -27,7 +27,6 @@ from autosubmit.config.configcommon import AutosubmitConfig
 from autosubmit.config.utils import copy_as_config
 from autosubmit.config.yamlparser import YAMLParserFactory
 from autosubmit.database.db_common import (
-    check_experiment_exists,
     get_experiment_description,
     get_experiment_expids,
     update_experiment_description_version,
@@ -355,13 +354,6 @@ class Autosubmit:
                                    help='sets the git path to as_conf')
             subparser.add_argument('-local', '--use_local_minimal', required=False, action="store_true",
                                    help='uses local minimal file instead of git')
-            # Update Description
-            subparser = subparsers.add_parser(
-                'updatedescrip', description="Updates the experiment's description.")
-            subparser.add_argument('expid', help='experiment identifier')
-            subparser.add_argument('description', help='New description.')
-            subparser.add_argument('-v', '--update_version', action='store_true',
-                                   default=False, help='Update experiment version')
             # Test
             subparser = subparsers.add_parser(
                 'test', description='test experiment')
@@ -500,8 +492,6 @@ class Autosubmit:
         elif args.command == 'archive':
             return Autosubmit.archive(args.expid, noclean=args.noclean, uncompress=args.uncompress,
                                       rocrate=args.rocrate)
-        elif args.command == 'updatedescrip':
-            return Autosubmit.update_description(args.expid, args.description)
 
     @staticmethod
     def generate_as_config(
@@ -2034,14 +2024,6 @@ class Autosubmit:
         update_experiment_description_version(expid, version=Autosubmit.autosubmit_version)
 
         return True
-
-    @staticmethod
-    def update_description(expid, new_description):
-        Log.info("Checking if experiment exists...")
-        check_experiment_exists(expid)
-        Log.info("Experiment found.")
-        Log.info(f"Setting {expid} description to '{new_description}'")
-        return update_experiment_description_version(expid, description=new_description)
 
     @staticmethod
     def _create_project_associated_conf(as_conf: AutosubmitConfig, force_model_conf: bool,

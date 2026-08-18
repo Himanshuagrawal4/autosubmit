@@ -514,7 +514,7 @@ def prepare_run(
 
 
 def stop(
-    expids: str,
+    expids: str | None,
     force=False,
     all_expids=False,
     force_all=False,

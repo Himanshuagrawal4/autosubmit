@@ -171,6 +171,7 @@ setstatus = "autosubmit.scripts.setstatus:main"
 sqlitefix = "autosubmit.scripts.sqlitefix:main"
 stop = "autosubmit.scripts.stop:main"
 unarchive = "autosubmit.scripts.unarchive:main"
+updatedescrip = "autosubmit.scripts.updatedescrip:main"
 upgrade = "autosubmit.scripts.upgrade:main"
 
 [tool.ruff.lint]
