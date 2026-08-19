@@ -177,6 +177,5 @@ def main(opts: MonitorOptions) -> int | bool | None:
         opts.expand_status,
         opts.hide_groups,
         opts.check_wrapper,
-        opts.txt_logfiles,
-        opts.profile,
+        opts.txt_logfiles
     )

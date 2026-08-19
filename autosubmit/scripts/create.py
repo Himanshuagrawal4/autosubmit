@@ -139,6 +139,5 @@ def main(opts: CreateOptions) -> int | bool | None:
         opts.expand_status,
         opts.check_wrapper,
         opts.detail,
-        opts.profile,
         opts.force,
     )

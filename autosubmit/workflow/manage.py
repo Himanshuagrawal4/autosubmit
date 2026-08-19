@@ -27,6 +27,7 @@ from contextlib import suppress
 from pathlib import Path
 from time import sleep
 from typing import TYPE_CHECKING
+from collections.abc import Iterable
 
 from portalocker import Lock
 
@@ -77,11 +78,12 @@ from autosubmit.scheduler import (
 )
 
 if TYPE_CHECKING:
+    from autosubmit.platforms.paramiko_platform import ParamikoPlatform
     from autosubmit.platforms.platform import Platform
     from autosubmit.profiler.profiler import Profiler
 
 
-__all__ = ["create", "monitor", "run", "stop"]
+__all__ = ["create", "monitor", "recover", "run", "stop"]
 
 
 def _signal_handler_create(signal_received, frame) -> None:
@@ -113,12 +115,11 @@ def create(
     noplot: bool,
     hide: bool,
     output="pdf",
-    group_by: str | None = None,
+    group_by: str = None,
     expand: list | None = [],
     expand_status: str | None = [],
     check_wrappers=False,
     detail=False,
-    profile=False,
     force=False,
 ) -> int:
     """Creates job list for given experiment. Configuration files must be valid before executing this process.
@@ -135,20 +136,12 @@ def create(
     :param hide: hides plot window
     :param hide: hides plot window
     :param output: plot's file format. It can be pdf, png, ps or svg
-    :param profile: Whether to use a profiler during the execution of the command or not.
     :param force: Whether to force the creation of a new job object or not.
     """
-    # Start profiling if the flag has been used
-    profiler: "Profiler | None" = None
-    if profile:
-        from autosubmit.profiler.profiler import Profiler
-
-        profiler = Profiler(expid)
-        profiler.start()
 
     # checking if there is a lock file to avoid multiple running on the same expid
     try:
-        check_ownership(expid, raise_error=True)
+        check_ownership(expid)
         exp_path = os.path.join(BasicConfig.LOCAL_ROOT_DIR, expid)
         tmp_path = os.path.join(exp_path, BasicConfig.LOCAL_TMP_DIR)
         with Lock(os.path.join(tmp_path, "autosubmit.lock"), timeout=1) as fh:
@@ -166,7 +159,7 @@ def create(
                         return False
                 except AutosubmitCritical:
                     raise
-                except BaseException as e:
+                except Exception as e:
                     raise AutosubmitCritical(
                         "Error obtaining the project data, check the parameters related to PROJECT and GIT/SVN or LOCAL sections",
                         code=7014,
@@ -336,19 +329,12 @@ def create(
                 if detail:
                     print_job_details(job_list)
                 return 0
-            # catching Exception
             except KeyboardInterrupt:
                 # Setting signal handler to handle subsequent CTRL-C
                 signal.signal(signal.SIGINT, _signal_handler_create)
                 fh.flush()
                 os.fsync(fh.fileno())
                 raise AutosubmitCritical("Stopped by user input", 7010)
-            except BaseException:
-                raise
-    finally:
-        if profile:
-            profiler.stop()
-
 
 def _prepare_run(
     expid: str,
@@ -439,7 +425,7 @@ def _prepare_run(
         raise AutosubmitCritical(
             "Corrupted job_list, backup couldn't be restored", 7040, e.message
         )
-    except BaseException as e:
+    except Exception as e:
         Log.debug(f"Error while loading job_list: {str(e)}")
         raise AutosubmitCritical(
             "Corrupted job_list, backup couldn't be restored", 7040, str(e)
@@ -492,7 +478,7 @@ def _prepare_run(
         )
     if not recover:
         # This function, looks at the "TWO_STEP_START" variable in the experiment configuration file.
-        # This may not be necessary anymore as the same can be achieved by using the new DEPENDENCIES dict.
+        # This may not be necessary any more as the same can be achieved by using the new DEPENDENCIES dict.
         # I replicated the same functionality in the new DEPENDENCIES dict using crossdate wrappers of
         # auto-monarch da ( documented in rst .)
         # We can look at it when auto-monarch starts to use AS 4.0, now it is maintained for compatibility.
@@ -634,9 +620,8 @@ def monitor(
     hide_groups=False,
     check_wrapper=False,
     txt_logfiles=False,
-    profile=False,
 ) -> bool:
-    """Plots workflow graph for a given experiment with status of each job coded by node color.
+    """Plots workflow graph for a given experiment with status of each job coded by node colour.
 
     Plot is created in experiment's plot folder with name <expid>_<date>_<time>.<file_format>
 
@@ -654,7 +639,6 @@ def monitor(
     :param expand_status: Filtering of jobs for its visualisation
     :param hide_groups: Simplified workflow illustration by encapsulating the jobs.
     :param check_wrapper: Shows a preview of how the wrappers will look
-    :param profile: Whether to enable a profiler during the command execution or not.
     :return: True if monitor was executed successfully, False otherwise
     """
     from autosubmit.monitor.monitor import Monitor
@@ -933,7 +917,7 @@ def run(
         #  all workflow jobs status by checking the status in the platform machines and job parent status.
         #  3. Submit jobs that are on ready status.
         # 4. When there are no more active jobs, wait until all log recovery threads finish and exit Autosubmit.
-        # In case of issues, the experiment is reinitialized and the process starts with the last
+        # In case of issues, the experiment is reinitialised and the process starts with the last
         # non-corrupted workflow status.
         # User can always stop the run, and unless force killed, Autosubmit will exit in a clean way.
         # Experiment run will always start from the last known workflow status.
@@ -966,7 +950,7 @@ def run(
                 if stop_event and stop_event.is_set():
                     Scheduler.exit = True
 
-                # TODO fix in another PR, this is a workaround to avoid having missmatching job_list and platform experiment_data
+                # TODO fix in another PR, this is a workaround to avoid having mismatching job_list and platform experiment_data
                 if as_conf.needs_reload():
                     as_conf.reload()
                     load_parameters(as_conf, job_list, submitter.platforms)
@@ -1150,8 +1134,8 @@ def run(
             # Updating finish time for job data header
             try:
                 _finish_current_experiment_run(expid)
-            except Exception:
-                Log.warning("Database is locked")
+            except Exception as e:
+                Log.warning(f"Database is locked: {str(e)}")
         rocrate_data = as_conf.experiment_data.get("ROCRATE", None)
         if rocrate_data:
             provenance(expid, create_rocrate=True)
@@ -1165,3 +1149,297 @@ def run(
         if len(job_list.get_failed_from_db()) > 0:
             return 1
     return 0
+
+
+def _online_recovery(
+    as_conf: AutosubmitConfig,
+    platforms: Iterable["ParamikoPlatform"],
+    job_list: JobList,
+    offline: bool = False,
+) -> list[str]:
+    """Return a list of completed job names recovered from the given platforms.
+
+    Test each platform connection and collect completed job names. If a platform
+    is not reachable and ``offline`` is True, recover completed jobs from the
+    experiment history for that platform. On unrecoverable connection errors
+    raise ``AutosubmitCritical``.
+
+    :param as_conf: Autosubmit configuration object.
+    :param platforms: Sequence of Platform objects to query.
+    :param job_list: JobList used to recover completed jobs when offline.
+    :param offline: If True, proceed with offline recovery when a platform is not reachable.
+    :return: List of completed job names (it may be empty).
+    :raises AutosubmitCritical: If a platform is unreachable and offline is False,
+                                or if fetching completed job names fails.
+    """
+    completed_jobnames = set()
+    for p in platforms:
+        message = p.test_connection(as_conf)
+        if not p.connected:
+            if offline:
+                Log.warning(
+                    f"Platform {p.name} is not reachable, proceeding with offline recovery for this platform"
+                )
+                completed_jobnames.update(
+                    job_list.recover_all_completed_jobs_from_exp_history(p)
+                )
+            else:
+                raise AutosubmitCritical(
+                    f"Couldn't connect to platform {p.name} during recovery: {message}",
+                    7050,
+                )
+        else:
+            # Fetch completed jobs from platform
+            completed_jobnames.update(p.get_completed_job_names())
+
+    return list(completed_jobnames)
+
+
+def recover(
+    expid: str,
+    noplot: bool,
+    save: bool,
+    all_jobs: bool,
+    hide: bool,
+    group_by: str | None = None,
+    expand: list[str] | None = None,
+    expand_status: list[str] | None = None,
+    detail: bool = False,
+    force: bool = False,
+    offline: bool = False,
+    filter_list: str | None = None,
+    filter_chunks: str | None = None,
+    filter_status: str | None = None,
+    filter_section: str | None = None,
+) -> bool:
+    """Recover job statuses for an experiment and update the job list.
+
+    Return True when the recovery completed successfully.
+
+    :param expid: Experiment identifier.
+    :param noplot: If True, do not generate a plot.
+    :param save: If True, persist changes to the job list.
+    :param all_jobs: If True, recover all jobs; otherwise only active jobs.
+    :param hide: If True, hide GUI/windows when generating plots.
+    :param group_by: Optional grouping key for display.
+    :param expand: Optional list of job names/sections to expand in the view.
+    :param expand_status: Optional list of statuses to expand in the view.
+    :param detail: If True, produce a more detailed (and more expensive) textual representation.
+    :param force: If True, cancel active jobs before recovery.
+    :param offline: If True, avoid connecting to remote platforms and use offline recovery.
+    :param filter_list: Optional list of job names to filter for recovery.
+    :param filter_chunks: Optional list of chunk identifiers to filter for recovery.
+    :param filter_status: Optional list of job statuses to filter for recovery.
+    :param filter_section: Optional list of job sections to filter for recovery.
+    :return: True if recovery ran successfully, False otherwise.
+    :raises AutosubmitCritical: On configuration/IO failures.
+    """
+    if not save:
+        Log.warning("Changes will be NOT saved to the jobList. Use -s option to save")
+
+    as_conf = AutosubmitConfig(expid, BasicConfig, YAMLParserFactory())
+    as_conf.check_conf_files(True)
+    Log.info(f"Recovering experiment {expid}")
+    job_list = load_job_list(expid, as_conf, new=False, monitor=True)
+    as_conf.check_conf_files(False)
+
+    # Getting output type provided by the user in config, 'pdf' as default
+    hpcarch = as_conf.get_platform()
+
+    submitter = ParamikoSubmitter(as_conf)
+    # TODO: Rebase check if this still works
+    # Changed to check the platforms in used by iterating the configuration instead of the whole job_list
+    platforms_to_test: set["ParamikoPlatform"] = set()
+    for section_data in as_conf.jobs_data.values():
+        if (
+            "PLATFORM" in section_data
+            and section_data["PLATFORM"] in submitter.platforms
+        ):
+            platforms_to_test.add(submitter.platforms[section_data["PLATFORM"]])
+
+    if hpcarch in submitter.platforms:
+        platforms_to_test.add(submitter.platforms[hpcarch])
+
+    completed_jobnames = _online_recovery(as_conf, platforms_to_test, job_list, offline)
+    current_active_jobs = job_list.get_in_queue()
+    if current_active_jobs and not (force and save):
+        raise AutosubmitCritical(
+            f"Experiment can't be recovered due being {len(current_active_jobs)} "
+            f"active jobs in your experiment, If you want to recover the experiment,"
+            f" please use the flag -f and all active jobs will be cancelled. "
+            f"Be warned that -f and --offline won't cancel jobs if the connection can't be established",
+            7053,
+        )
+    elif current_active_jobs and force and save and not offline:
+        all_connected = True
+        for p in platforms_to_test:
+            if not p.connected:
+                all_connected = False
+                Log.warning(f"Platform {p.name} is not reachable")
+        if not all_connected:
+            raise AutosubmitCritical(
+                "You can use --offline and -f to avoid cancelling jobs", 7050
+            )
+    # TODO: https://github.com/BSC-ES/autosubmit/issues/1251 don't need force flag
+    if save:
+        offline_jobs = []
+        for job in current_active_jobs:
+            if not job.id:
+                Log.warning(f"Skipping cancellation of job with invalid ID: {job.id}")
+                continue
+
+            if (
+                offline
+                or not job.platform.connected
+                or job.platform_name not in submitter.platforms
+            ):
+                offline_jobs.append(job.name)
+            else:
+                job.platform_name = (
+                    as_conf.jobs_data.get(job.section, {})
+                    .get("PLATFORM", hpcarch)
+                    .upper()
+                )
+                # noinspection PyTypeChecker
+                job.platform = submitter.platforms[job.platform_name]
+                try:
+                    job.platform.send_command(
+                        f"{job.platform.cancel_cmd} {job.id}", ignore_log=True
+                    )
+                except AutosubmitError as e:
+                    # Not sure if this is the best way to check for invalid job id error for non-slurm
+                    if "invalid job id" in e.message.lower():
+                        Log.warning(
+                            f"Job {job.name} could not be cancelled because it was not found on the platform"
+                        )
+                    else:
+                        Log.warning(
+                            f"Job {job.name} could not be cancelled: {e.message}"
+                        )
+        if offline_jobs:
+            Log.warning(
+                f"Jobs {''.join(offline_jobs)} could not be cancelled due to offline mode."
+            )
+
+    jobs_to_recover = job_list.get_job_list() if all_jobs else job_list.get_active()
+    selected_job_names = {job.name for job in jobs_to_recover}
+
+    # filters will be applied to all_jobs or only active_jobs, depending on the all_jobs flag
+    if filter_section or filter_chunks or filter_status or filter_list:
+        # Validate filters. Raises AutosubmitCritical if any filter is invalid, with a message specifying the issue.
+        validate_job_filters(
+            as_conf,
+            job_list,
+            filter_list,
+            filter_chunks,
+            filter_status,
+            filter_section,
+        )
+
+        # Starts the filtering process
+        Log.info("Filtering jobs...")
+
+        selected_job_names = apply_job_filters(
+            job_list=job_list,
+            base_job_names=selected_job_names,
+            filter_section=filter_section,
+            filter_chunk=filter_chunks,
+            filter_status=filter_status,
+            filter_list=filter_list,
+            filter_sections_splits_fn=filter_sections_splits,
+            filter_chunks_fn=filter_jobs_by_chunks_splits,
+            status_from_str_fn=get_job_status,
+        )
+
+    jobs_to_recover = [job for job in jobs_to_recover if job.name in selected_job_names]
+
+    Log.info(f"The selected number of jobs to recover is {len(jobs_to_recover)}")
+
+    try:
+        for job in jobs_to_recover:
+            if job.name in completed_jobnames:
+                job.status = Status.COMPLETED
+                Log.info(f"CHANGED job '{job.name}' status to COMPLETED")
+
+            elif job.status != Status.SUSPENDED:
+                job.status = Status.WAITING
+                job.fail_count = 0
+                job.updated_log = 0
+                job.updated_stats = 0
+                job.log_recovery_call_count = 0
+                job.wrapper_type = None
+                Log.info(f"CHANGED job '{job.name}' status to WAITING")
+
+        job_list.check_completed_jobs_after_recovery()
+
+        Log.info("Updating the jobs list")
+        job_list.update_list(as_conf)
+
+        if save:
+            job_list.recover_last_data()
+            job_list.save_jobs(reset_log_counters=True)
+            job_list.save_edges()
+        else:
+            Log.warning("Changes NOT saved to the jobList. Use -s option to save")
+
+        Log.result("Recovery finalized")
+
+    except Exception as e:
+        raise AutosubmitCritical(
+            "Couldn't restore the experiment workflow", 7040, str(e)
+        )
+
+    # The expand/group was not covered before, in this PR it was just moved from be mandatory to optional
+    # Added TRY EXCEPT for plotting and detail to avoid recovery failure (as the jobs were recovered)
+    try:
+        if not noplot:
+            from autosubmit.monitor.monitor import Monitor
+
+            status = []
+            if group_by and expand_status:
+                if isinstance(expand_status, str):
+                    for s in expand_status.split():
+                        status.append(get_job_status(s.upper()))
+                elif isinstance(expand_status, list):
+                    for s in expand_status:
+                        status.append(get_job_status(s.upper()))
+                else:
+                    Log.warning(
+                        "Grouping status has an invalid format, it should be a string or a list of strings"
+                    )
+            job_grouping = JobGrouping(
+                group_by,
+                copy.deepcopy(job_list.get_job_list()),
+                job_list,
+                expand_list=expand,
+                expanded_status=status,
+            )
+            groups_dict = job_grouping.group_jobs()
+            output_type = as_conf.get_output_type()
+
+            Log.info("\nPlotting the jobs list...")
+            monitor_exp = Monitor(edge_info=job_list.graph_dict_by_job_name)
+            monitor_exp.generate_output(
+                expid,
+                job_list.get_job_list(),
+                os.path.join(BasicConfig.LOCAL_ROOT_DIR, expid, "tmp", f"LOG_{expid}"),
+                output_format=output_type,
+                packages=list(job_list.job_package_map.values()),
+                show=hide,
+                groups=groups_dict,
+                job_list_object=job_list,
+            )
+    except Exception as e:
+        Log.warning(
+            "An error has occurred while plotting the jobs list after recovery. "
+            f"Check if you have X11 redirection and an img viewer correctly set. Trace: {str(e)}"
+        )
+    try:
+        if detail:
+            print_job_details(job_list)
+    except Exception as e:
+        Log.warning(
+            f"An error has occurred while generating the detailed view of the jobs after recovery. Trace: {str(e)}"
+        )
+
+    return True
