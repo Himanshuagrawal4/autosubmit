@@ -23,7 +23,7 @@ the workflow loading and task scheduling.
 
 from typing import TYPE_CHECKING
 
-from autosubmit.config.configcommon import AutosubmitConfig, load_parameters
+from autosubmit.config.configcommon import load_parameters
 from autosubmit.helpers.utils import check_jobs_file_exists
 from autosubmit.job.job_common import Status
 from autosubmit.job.job_packager import JobPackager
@@ -32,26 +32,26 @@ from autosubmit.platforms.paramiko_platform import ParamikoPlatform
 from autosubmit.platforms.paramiko_submitter import ParamikoSubmitter
 
 if TYPE_CHECKING:
+    from autosubmit.config.configcommon import AutosubmitConfig
     from autosubmit.job.job_list import JobList
 
-__all__ = ["submit_ready_jobs", "generate_scripts_andor_wrappers", "Scheduler"]
+__all__ = [
+    "Scheduler",
+    "generate_scripts_andor_wrappers",
+    "submit_ready_jobs",
+]
 
 
 def generate_scripts_andor_wrappers(
-    as_conf: AutosubmitConfig, job_list, only_wrappers=False, jobs=None
-):
+    as_conf: "AutosubmitConfig", job_list, only_wrappers=False, jobs=None
+) -> None:
     """TODO: Add docs. And review if this function and check_deadlock belong to scheduler.
 
     :param as_conf: Class that handles basic configuration parameters of Autosubmit.
-    :type as_conf: AutosubmitConfig() Object
     :param job_list: Representation of the jobs of the experiment, keeps the list of jobs inside.
-    :type job_list: JobList() Object
     :param only_wrappers: True when coming from Autosubmit.create(). False when coming from Autosubmit.inspect(),
-    :type only_wrappers: Boolean
     :param jobs: Optional list of jobs to process.
-    :type jobs: list
     :return: Nothing
-    :rtype:
     """
     # We don't want to store inspect/-cw related jobs and edges stuff
     job_list.disable_save = True
@@ -122,7 +122,7 @@ def check_deadlock(
 
 
 def submit_ready_jobs(
-    as_conf: AutosubmitConfig,
+    as_conf: "AutosubmitConfig",
     job_list: "JobList",
     platforms_to_test: list["ParamikoPlatform"],
     inspect=False,
@@ -141,7 +141,7 @@ def submit_ready_jobs(
     any_job_submitted = False
     # Check section jobs
     if not only_wrappers and not inspect:
-        jobs_section = set([job.section for job in job_list.get_ready()])
+        jobs_section = {job.section for job in job_list.get_ready()}
         for section in jobs_section:
             if check_jobs_file_exists(as_conf, section):
                 raise AutosubmitCritical(

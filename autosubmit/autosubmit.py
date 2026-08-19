@@ -5,18 +5,13 @@ import os
 import pwd
 import shutil
 import signal
-import time
 import warnings
-from collections import defaultdict
 from collections.abc import Generator
 from configparser import ConfigParser
 from contextlib import suppress
 from importlib.resources import files as read_files
 from pathlib import Path
-from time import sleep
 
-from portalocker import Lock
-from portalocker.exceptions import BaseLockException
 from ruamel.yaml import YAML
 
 import autosubmit.statistics.utils as StatisticsUtils
@@ -29,26 +24,18 @@ from autosubmit.database.db_common import (
     get_experiment_expids,
     update_experiment_description_version,
 )
-from autosubmit.database.db_manager_historical import HistoricalDbManager
-from autosubmit.database.db_manager_job_list import JobsDbManager
 from autosubmit.experiment.detail_updater import ExperimentDetails
 from autosubmit.git.autosubmit_git import (
-    check_unpushed_changes,
     is_git_repo,
 )
 from autosubmit.helpers.utils import get_rc_path
-from autosubmit.history.experiment_history import ExperimentHistory
-from autosubmit.job.job import Job, WrapperJob
 from autosubmit.job.job_common import Status
 from autosubmit.job.job_grouping import JobGrouping
 from autosubmit.job.job_list import JobList
 from autosubmit.job.job_utils import SubJob, SubJobManager
 from autosubmit.log.log import AutosubmitCritical, AutosubmitError, Log
-from autosubmit.notifications.mail_notifier import MailNotifier
-from autosubmit.notifications.notifier import Notifier
 from autosubmit.platforms.paramiko_platform import ParamikoPlatform
 from autosubmit.platforms.paramiko_submitter import ParamikoSubmitter
-from autosubmit.platforms.platform import Platform
 from autosubmit.utils import (
     as_conf_default_values,
 )
@@ -57,26 +44,8 @@ from autosubmit.utils import (
 class Autosubmit:
 
     @staticmethod
-    def parse_args() -> tuple[int, argparse.Namespace | None]:
+    def parse_args():
         try:
-            # Run
-            subparser = subparsers.add_parser(
-                'run', description="runs specified experiment")
-            subparser.add_argument('expid', help='experiment identifier')
-            subparser.add_argument('-v', '--update_version', action='store_true',
-                                   default=False, help='Update experiment version')
-            subparser.add_argument('-st', '--start_time', required=False,
-                                   help='Sets the starting time for this experiment')
-            subparser.add_argument('-sa', '--start_after', required=False,
-                                   help='Sets a experiment expid which completion will trigger the start of this experiment.')
-            subparser.add_argument('-rom', '--run_only_members', required=False,
-                                   help='Sets members allowed on this run.')
-            subparser.add_argument('-p', '--profile', action='store_true', default=False, required=False,
-                                   help='Prints performance parameters of the execution of this command.')
-            subparser.add_argument('-t', '--trace', action='store_true', default=False, required=False,
-                                   help='Enables trace output for profiling (requires --profile).')
-            subparser.add_argument('-pm', '--profile_max_iterations', type=int, default=0, required=False,
-                                   help='Optional maximum number of iterations for the profiler (0 = no hard cap).')
             # Expid
             subparser = subparsers.add_parser(
                 'expid', description="Creates a new experiment")
@@ -401,12 +370,6 @@ class Autosubmit:
             expid = args.expid
         if args.command != "configure" and args.command != "install":
             Autosubmit._init_logs(args, args.logconsole, args.logfile, expid)
-        if args.command == 'run':
-            if args.trace and not args.profile:
-                raise AutosubmitCritical(
-                    'Tracing is only available with profiling. Please add -p/--profile flag to run with tracing.', 7012)
-            return Autosubmit.run_experiment(args.expid, args.start_time, args.start_after, args.run_only_members,
-                                             args.profile, args.trace, args.profile_max_iterations)
         elif args.command == 'expid':
             return Autosubmit.expid(args.description, args.HPC, args.copy, args.dummy, args.minimal_configuration,
                                     args.git_repo, args.git_branch, args.git_as_conf, args.operational, args.testcase,
@@ -704,7 +667,6 @@ class Autosubmit:
 
         try:
             Log.info(f"Inspecting experiment {expid}")
-            check_ownership(expid, raise_error=True)
             exp_path = Path(BasicConfig.LOCAL_ROOT_DIR) / expid
             tmp_path = exp_path / BasicConfig.LOCAL_TMP_DIR
             if (tmp_path / 'autosubmit.lock').exists():
@@ -830,404 +792,6 @@ class Autosubmit:
         except BaseException:
             raise
         return 1
-
-    @staticmethod
-    def manage_wrapper_job(as_conf: AutosubmitConfig, job_list: JobList, wrapper_job: "WrapperJob") -> "WrapperJob":
-        """ Function that checks the wrapper job status and updates it if necessary, and returns the wrapper job with the updated status.
-        :param as_conf: Autosubmit configuration
-        :rtype: WrapperJob
-        :param job_list: job_list object
-        :rtype: JobList
-        :param wrapper_job: wrapper object
-        :rtype: WrapperJob
-        :return:  wrapper job with the updated status
-        :rtype: WrapperJob
-        """
-        save = False
-        check_wrapper_jobs_sleeptime = as_conf.get_wrapper_check_time()
-        Log.debug(f'WRAPPER CHECK TIME = {check_wrapper_jobs_sleeptime}')
-        # Setting prev_status as an easy way to check status change for inner jobs
-        if as_conf.get_notifications() == "true":
-            for inner_job in wrapper_job.job_list:
-                inner_job.prev_status = inner_job.status
-        check_wrapper = True
-        if wrapper_job.status == Status.RUNNING:
-            check_wrapper = True if datetime.timedelta.total_seconds(datetime.datetime.now(
-            ) - wrapper_job.checked_time) >= check_wrapper_jobs_sleeptime else False
-        if check_wrapper:
-            Log.debug(f'Checking Wrapper {str(wrapper_job.id)}')
-            wrapper_job.checked_time = datetime.datetime.now()
-            save |= wrapper_job.check_and_update_status(as_conf)
-            if save:
-                job_list.update_db_wrappers()
-                job_list.save_jobs()
-
-
-        return wrapper_job
-
-    @staticmethod
-    def wrapper_notify(as_conf, expid, wrapper_job):
-        if as_conf.get_notifications() == "true":
-            for inner_job in wrapper_job.job_list:
-                Autosubmit.job_notify(as_conf, expid, inner_job)
-
-    @staticmethod
-    def job_notify(as_conf, expid, job):
-        if as_conf.get_notifications() == "true":
-            if Status.VALUE_TO_KEY[job.status] in job.notify_on:
-                Notifier.notify_status_change(MailNotifier(BasicConfig), expid, job.name,
-                                              Status.VALUE_TO_KEY[job.prev_status],
-                                              Status.VALUE_TO_KEY[job.status],
-                                              as_conf.experiment_data["MAIL"]["TO"])
-
-    @staticmethod
-    def check_wrappers(
-            as_conf: AutosubmitConfig,
-            job_list: JobList,
-            expid: str,
-    ) -> tuple[dict[str, list[list[Job]]], dict[str, tuple[Status, Status]]]:
-        """Check wrappers and inner jobs status, and collect non-wrapped jobs to check.
-
-        :param as_conf: a AutosubmitConfig object
-        :param job_list: a JobList object
-        :param expid: a string with the experiment id
-        """
-        jobs_to_check: dict[str, list[list[Job]]] = defaultdict(list)
-        job_changes_tracker: dict[str, tuple[Status, Status]] = {}
-
-        for active_wrapper in list(job_list.job_package_map.values()):
-            wrapper_job = Autosubmit.manage_wrapper_job(as_conf, job_list, active_wrapper)
-            Autosubmit.wrapper_notify(as_conf, expid, wrapper_job)
-            if active_wrapper.status in [Status.FAILED, Status.COMPLETED]:
-                job_list.job_package_map.pop(active_wrapper.id, None)
-                job_list.packages_dict.pop(active_wrapper.name, None)
-
-        for job in job_list.get_job_list():
-            if job.id not in job_list.job_package_map and job.status != Status.FAILED:
-                jobs_to_check[job.platform_name].append([job, job.status])
-
-        return jobs_to_check, job_changes_tracker
-
-    @staticmethod
-    def process_historical_data_iteration(job_list, job_changes_tracker, expid):
-        """Process the historical data for the current iteration.
-
-        :param job_list: a JobList object.
-        :param job_changes_tracker: a dictionary with the changes in the job status.
-        :param expid: a string with the experiment id.
-        :return: an ExperimentHistory object.
-        """
-        exp_history = ExperimentHistory(expid)
-        if len(job_changes_tracker) > 0:
-            exp_history.process_job_list_changes_to_experiment_totals(job_list.get_job_list())
-            Autosubmit.database_backup(expid)
-
-    @staticmethod
-    def check_non_wrapped_jobs(platforms_to_test: list[Platform], job_list: JobList, as_conf: AutosubmitConfig,
-                               expid: str) -> None:
-        """Check the status of non-wrapped jobs and notify if there are changes.
-        :param platforms_to_test: list of platforms to check
-        :param job_list: JobList object containing the jobs to check
-        :param as_conf: AutosubmitConfig object containing the configuration of the experiment
-        :param expid: experiment id
-        return: None, but updates the status of the jobs in the job_list and notifies if there are changes
-        """
-        for p in platforms_to_test:
-            platform_jobs = [job for job in job_list.get_in_queue(p) if
-                             job.id not in job_list.get_wrappers_id_from_db()]
-            if len(platform_jobs) == 0:
-                continue
-            Log.info(f"Checking {len(platform_jobs)} jobs for platform {p.name}")
-
-            p.check_all_jobs(platform_jobs, as_conf)
-            save = False
-            for job in platform_jobs:
-                if job.new_status != job.status:
-                    job.update_status(as_conf)
-                    save = True
-            if save:
-                job_list.save_jobs()
-
-            for job in platform_jobs:
-                if job.prev_status != job.status:
-                    Autosubmit.job_notify(as_conf, expid, job)
-
-    @staticmethod
-    def run_experiment(expid: str, start_time: str | None = None, start_after: str | None = None,
-                       run_only_members: str | None = None, profile: bool = False,
-                       trace: bool = False, profile_max_iterations: int = 0, stop_event=None) -> int:
-        """Runs and experiment (submitting all the jobs properly and repeating its execution in case of failure).
-
-        :param expid: the experiment id
-        :param start_time: the time at which the experiment should start
-        :param start_after: the expid after which the experiment should start
-        :param run_only_members: the members to run
-        :param profile: if True, the function will be profiled
-        :param trace: if True, the function will be traced
-        :param profile_max_iterations: the maximum number of iterations to run when profiling, 0 means no limit
-        :param stop_event: optional threading.Event used to signal interruption (e.g. from tests)
-        :return: exit status
-
-        """
-        Autosubmit.exit = False
-
-        # Initialize common folders'
-        try:
-            exp_path = os.path.join(BasicConfig.LOCAL_ROOT_DIR, expid)
-            tmp_path = os.path.join(exp_path, BasicConfig.LOCAL_TMP_DIR)
-        except BaseException as e:
-            raise AutosubmitCritical("Failure during the loading of the experiment configuration, check file paths",
-                                     7014, str(e))
-
-        try:
-            with Lock(os.path.join(tmp_path, 'autosubmit.lock'), timeout=1):
-                try:
-                    Log.debug("Preparing run")
-                    # This function is called only once, when the experiment is started. It is used to initialize the experiment and to check the correctness of the configuration files.
-                    # If there are issues while running, this function will be called again to reinitialize the experiment.
-                    job_list, submitter, _exp_history, _host, as_conf, platforms_to_test, _ = Autosubmit.prepare_run(
-                        expid, start_time, start_after, run_only_members)
-                except Exception as e:
-                    raise AutosubmitCritical("Error in run initialization", 7014, str(e))  # Changing default to 7014
-
-                as_conf_config = as_conf.experiment_data.get('CONFIG', {})
-                git_operational_check_enabled = as_conf_config.get('GIT_OPERATIONAL_CHECK_ENABLED', True)
-
-                if git_operational_check_enabled:
-                    Log.debug('Checking for dirty local Git repository')
-                    check_unpushed_changes(expid, as_conf)
-                else:
-                    Log.warning('Git operational check disabled by user')
-
-                Log.debug("Running main running loop")
-                #########################
-                # AUTOSUBMIT - MAIN LOOP
-                #########################
-                # Main loop
-                # Recovery retries, when platforms have issues. The hard limit is set just in case an Autosubmit bug or
-                # wrong configuration. The minimum duration is the weekend (72 h).
-                # Run experiment steps:
-                # 0. Prepare the experiment to start running it.
-                # 1. Check if there are jobs in the workflow that have to run (get_active)
-                # For each platform:
-                #  2. Check the status of all jobs in the current workflow that are queuing or running. Also updates
-                #  all workflow jobs status by checking the status in the platform machines and job parent status.
-                #  3. Submit jobs that are on ready status.
-                # 4. When there are no more active jobs, wait until all log recovery threads finish and exit Autosubmit.
-                # In case of issues, the experiment is reinitialized and the process starts with the last
-                # non-corrupted workflow status.
-                # User can always stop the run, and unless force killed, Autosubmit will exit in a clean way.
-                # Experiment run will always start from the last known workflow status.
-
-                # 3650 = (72h - 122h)
-                max_recovery_retrials = as_conf.experiment_data.get("CONFIG", {}).get("RECOVERY_RETRIALS", 3650)
-                recovery_retrials = 0
-                if profiler is not None:
-                    loaded_jobs = len(job_list.get_job_list())
-                    loaded_edges = 0
-                    for job in job_list.get_job_list():
-                        loaded_edges += len(job.children)
-                Autosubmit._load_parameters(as_conf, job_list, submitter.platforms)
-                # Save metadata.
-                as_conf.save()
-                job_changes_tracker = {}
-                Autosubmit.save_historical_edges(expid)
-                job_list.recover_logs(from_db=True)
-                job_list.reset_updated_logs()
-                job_list.load_wrappers()
-                while job_list.continue_run():
-                    try:
-
-                        if profiler is not None:
-                            Autosubmit.exit = profiler.iteration_checkpoint(loaded_jobs, loaded_edges)
-
-                        if stop_event and stop_event.is_set():
-                            Autosubmit.exit = True
-
-
-                        # TODO fix in another PR, this is a workaround to avoid having missmatching job_list and platform experiment_data
-                        if as_conf.needs_reload():
-                            as_conf.reload()
-                            Autosubmit._load_parameters(as_conf, job_list, submitter.platforms)
-                            job_list.update_as_conf(as_conf)
-                            for p in platforms_to_test:
-                                p.update_as_conf(as_conf)
-
-                        # Submit ready jobs
-                        if len(job_list.get_ready()) > 0:
-                            Autosubmit.submit_ready_jobs(as_conf, job_list, platforms_to_test)
-                            save_jobs = job_list.update_list(as_conf)
-                            if save_jobs:
-                                job_list.save_jobs()
-
-                        # Check wrappers status and inner jobs
-                        _, _wrapper_job_changes = Autosubmit.check_wrappers(as_conf, job_list, expid)
-                        # Check non-wrapped jobs
-                        Autosubmit.check_non_wrapped_jobs(platforms_to_test, job_list, as_conf, expid)
-                        # Safe spot to store changes
-                        try:
-                            # Track all jobs change for GUI
-                            job_changes_tracker = {}
-                            for job in [job for job in job_list.get_job_list() if
-                                        job.prev_status is not None and job.prev_status != job.status]:
-                                job_changes_tracker[job.name] = (Status.VALUE_TO_KEY[job.prev_status],
-                                                                 Status.VALUE_TO_KEY[job.status])
-                            Autosubmit.process_historical_data_iteration(job_list, job_changes_tracker, expid)
-                        except BaseException:
-                            Log.printlog("Historic database seems corrupted, AS will repair it and resume the run",
-                                         Log.INFO)
-                            Log.warning(
-                                "Couldn't recover the Historical database, AS will continue without it, GUI may be affected")
-                        if Autosubmit.exit:
-                            job_list.update_db_wrappers()
-                            job_list.save_jobs()
-                            as_conf.save()
-                            break
-                        else:
-                            safetysleeptime = as_conf.get_safetysleeptime()
-                            time.sleep(safetysleeptime)
-
-                    except AutosubmitError as ae:  # If an error is detected, restore all connections and job_list
-                        Log.error(f"Trace: {ae.trace}")
-                        Log.error(f"{ae.message} [eCode={ae.code}]")
-                        # No need to wait until the remote platform reconnection
-                        recovery = False
-                        as_conf = AutosubmitConfig(expid, BasicConfig, YAMLParserFactory())
-                        consecutive_retrials = 1
-                        failed_names = {}
-                        Log.info("Storing failed job count...")
-                        try:
-                            for job in job_list.get_job_list():
-                                if job.fail_count > 0:
-                                    failed_names[job.name] = job.fail_count
-                        except Exception as e:
-                            Log.printlog(f"Error trying to store failed job count: {str(e)}", Log.WARNING)
-                        Log.result("Storing failed job count...done")
-                        while not recovery and (
-                                recovery_retrials < max_recovery_retrials or max_recovery_retrials <= 0):
-                            delay = min(15 * consecutive_retrials, 120)
-                            recovery_retrials += 1
-                            sleep(delay)
-                            consecutive_retrials = consecutive_retrials + 1
-                            Log.info(f"Waiting {delay} seconds before continue")
-                            try:
-                                job_list, submitter, _, _, as_conf, platforms_to_test, recovery = Autosubmit.prepare_run(
-                                    expid,
-                                    start_time,
-                                    start_after,
-                                    run_only_members,
-                                    recover=True, submitter=submitter)
-                            except AutosubmitError as e:
-                                recovery = False
-                                Log.result(f"Recover of job_list has fail {e.message}")
-                            except OSError as e:
-                                recovery = False
-                                Log.result(f"Recover of job_list has fail {str(e)}")
-                            except BaseException as e:
-                                recovery = False
-                                Log.result(f"Recover of job_list has fail {str(e)}")
-                        # Restore platforms and try again to avoid endless loop with failed configuration.
-                        # A hard limit is set.
-                        reconnected = False
-                        times = 0
-                        max_times = 10
-                        Log.info("Restoring the connection to all experiment platforms")
-                        consecutive_retrials = 1
-                        delay = min(15 * consecutive_retrials, 120)
-                        while not reconnected and (
-                                recovery_retrials < max_recovery_retrials or max_recovery_retrials <= 0):
-                            recovery_retrials += 1
-                            Log.info("Recovering the remote platform connection")
-                            Log.info(f"Waiting {delay} seconds before continue")
-                            sleep(delay)
-                            consecutive_retrials = consecutive_retrials + 1
-                            try:
-                                if times % max_times == 0:
-                                    mail_notify = True
-                                    max_times = max_times + max_times
-                                    times = 0
-                                else:
-                                    mail_notify = False
-                                times = times + 1
-                                Autosubmit.restore_platforms(platforms_to_test, mail_notify=mail_notify,
-                                                             as_conf=as_conf, expid=expid)
-                                reconnected = True
-                            except AutosubmitCritical as e:
-                                # Message prompt by restore_platforms.
-                                Log.info(f"{e.message}\nCouldn't recover the platforms, retrying in 15seconds...")
-                                reconnected = False
-                            except OSError:
-                                reconnected = False
-                            except BaseException:
-                                reconnected = False
-                        if recovery_retrials == max_recovery_retrials and max_recovery_retrials > 0:
-                            raise AutosubmitCritical(
-                                f"Autosubmit Encounter too much errors during running time, limit of {max_recovery_retrials * 120} reached",
-                                7051, ae.message)
-                    except AutosubmitCritical as e:  # Critical errors can't be recovered. Failed configuration or autosubmit error
-                        raise AutosubmitCritical(e.message, e.code, e.trace)
-                    except BaseException:
-                        raise  # If this happens, there is a bug in the code or an exception not-well caught
-
-                Log.result("No more jobs to run.")
-                # search hint - finished run
-                Log.info("Waiting for all logs to be updated")
-                for p in platforms_to_test:
-                    p.clean_log_recovery_process()
-                Autosubmit.process_historical_data_iteration(job_list, job_changes_tracker, expid)
-
-                for p in platforms_to_test:
-                    p.close_connection()
-                if len(job_list.get_failed_from_db()) > 0:
-                    Log.info("Some jobs have failed and reached maximum retrials")
-                else:
-                    Log.result("Run successful")
-                    if profiler:
-                        profiler.iteration_checkpoint(len(job_list.graph.nodes()), len(job_list.graph_dict))
-                    # Updating finish time for job data header
-                    try:
-                        Autosubmit.finish_current_experiment_run(expid)
-                    except Exception:
-                        Log.warning("Database is locked")
-                rocrate_data = as_conf.experiment_data.get("ROCRATE", None)
-                if rocrate_data:
-                    Autosubmit.provenance(expid, rocrate=True)
-                else:
-                    Log.info("ROCRATE not present in experiment YAML configuration. No RO-Crate archive created.")
-        except BaseLockException:
-            raise
-        except AutosubmitCritical:
-            raise
-        except BaseException:
-            raise
-
-        # Suppress in case ``job_list`` was not defined yet...
-        with suppress(NameError):
-            if len(job_list.get_failed_from_db()) > 0:
-                return 1
-        return 0
-
-    @staticmethod
-    def save_historical_edges(expid):
-        """Function to save the historical edges to a separate historical database.
-
-        :param expid: a string with the experiment id
-        :return: None
-        """
-        exp_history = HistoricalDbManager(schema=expid, job_manager=JobsDbManager(schema=expid))
-        exp_history.save_historical_edges()
-
-    @staticmethod
-    def finish_current_experiment_run(expid):
-        """Update the finish time of the current experiment run in the database.
-
-        :param expid: a string with the experiment id
-        :return: None
-        """
-        Autosubmit.save_historical_edges(expid)
-        # TODO: Add all methods and functions to the new historical db manager
-        old_exp_history = ExperimentHistory(expid)
-        old_exp_history.finish_current_experiment_run()
 
     @staticmethod
     def statistics(expid: str, filter_type: str, filter_period: int, file_format: str, section_summary: bool,
@@ -1375,7 +939,6 @@ class Autosubmit:
         if not save:
             Log.warning("Changes will be NOT saved to the jobList. Use -s option to save")
 
-        check_ownership(expid, raise_error=True)
         as_conf = AutosubmitConfig(expid, BasicConfig, YAMLParserFactory())
         as_conf.check_conf_files(True)
         Log.info(f'Recovering experiment {expid}')
@@ -1824,7 +1387,6 @@ class Autosubmit:
         :param expid: experiment identifier
         """
         try:
-            check_ownership(expid, raise_error=True)
             as_conf = AutosubmitConfig(expid, BasicConfig, YAMLParserFactory())
             as_conf.reload(force_load=True)
             # as_conf.check_conf_files(False)

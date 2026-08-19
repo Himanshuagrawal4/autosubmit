@@ -29,6 +29,7 @@ from typing import Any, TypeVar, cast, get_type_hints
 from portalocker.exceptions import BaseLockException
 
 from autosubmit.log.log import AutosubmitCritical, AutosubmitError, Log
+from autosubmit.profiler.profiler import Profiler
 
 __all__ = [
     "AutosubmitOptions",
@@ -49,6 +50,10 @@ class AutosubmitOptions(Namespace):
     """Autosubmit options object."""
 
 
+OptionsT = TypeVar("OptionsT", bound=AutosubmitOptions)
+"""Generic type for options objects."""
+
+
 class DefaultOptions(AutosubmitOptions):
     """Default options for Autosubmit commands."""
 
@@ -60,9 +65,8 @@ class DefaultOptions(AutosubmitOptions):
     accepts_multiple_expids = False
     """Whether or not the sub-command accepts multiple expids. Default is no."""
 
-
-OptionsT = TypeVar("OptionsT", bound=AutosubmitOptions)
-"""Generic type for options objects."""
+    _profiler: Profiler | None = None
+    """The profiler instance if set."""
 
 
 class ExpidOptions(DefaultOptions):

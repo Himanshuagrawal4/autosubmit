@@ -159,6 +159,8 @@ def cli_function(
                     profiler.start()
                     profiler.iteration_checkpoint(0, 0)
 
+                    opts._profiler = profiler
+
                 return_value = func(opts, **kwargs)
             except KeyboardInterrupt:
                 return 1

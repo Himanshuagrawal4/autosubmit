@@ -17,35 +17,111 @@
 
 """run
 
-Runs a workflow.
+Starts or resumes the experiment workflow.
+
+By default, the workflow is run using the configuration and state stored for
+the specified experiment. Additional options can be used to control when the
+workflow starts, restrict execution to specific ensemble members, or enable
+profiling.
 
 Examples:
-    # blabla
-    $ autosubmit clean a000
+    # Run an experiment normally:
+    $ autosubmit run a000
+
+    # Run an experiment starting from a specific time:
+    $ autosubmit run a000 --start_time 20250101T000000
+
+    # Start an experiment after another experiment has completed:
+    $ autosubmit run a000 --start_after a001
+
+    # Run only selected ensemble members:
+    $ autosubmit run a000 --run_only_members fc0,fc1,fc2
 """
 
 from argparse import ArgumentParser
+from sys import exit
 
+from autosubmit.log.log import Log
 from autosubmit.scripts._args import (
     ExpidOptions,
     create_argparse_parser,
 )
 from autosubmit.scripts._cli_function import cli_function
 from autosubmit.scripts._validation import validate_expid
+from autosubmit.workflow.manage import run
 
 
 class RunOptions(ExpidOptions):
     """Options for the run command."""
 
+    start_time: str
+    start_after: str
+    run_only_members: str
+    trace: bool
+    profile_max_iterations: int
+
 
 def args_parser() -> ArgumentParser:
     parser = create_argparse_parser(__doc__)
 
+    parser.add_argument(
+        "-st",
+        "--start_time",
+        required=False,
+        help="Sets the starting time for this experiment",
+    )
+    parser.add_argument(
+        "-sa",
+        "--start_after",
+        required=False,
+        help="Sets a experiment expid which completion will trigger the start of this experiment.",
+    )
+    parser.add_argument(
+        "-rom",
+        "--run_only_members",
+        required=False,
+        help="Sets members allowed on this run.",
+    )
+    parser.add_argument(
+        "-t",
+        "--trace",
+        action="store_true",
+        default=False,
+        required=False,
+        help="Enables trace output for profiling (requires --profile).",
+    )
+    parser.add_argument(
+        "-pm",
+        "--profile_max_iterations",
+        type=int,
+        default=0,
+        required=False,
+        help="Optional maximum number of iterations for the profiler (0 = no hard cap).",
+    )
+
     return parser
+
+
+def _validate(_: str, opts: RunOptions):
+    # noinspection PyProtectedMember
+    if opts.trace and not opts._profiler:
+        Log.error(
+            "Tracing is only available with profiling. Please add --profile flag to run with tracing."
+        )
+        exit(1)
 
 
 @cli_function(
     args_parser=args_parser, options_type=RunOptions, validators=validate_expid
 )
 def main(opts: RunOptions) -> int | bool | None:
-    return None
+    # noinspection PyProtectedMember
+    return run(
+        opts.expid,
+        opts.start_time,
+        opts.start_after,
+        opts.run_only_members,
+        opts._profiler,
+        opts.trace,
+        opts.profile_max_iterations,
+    )
